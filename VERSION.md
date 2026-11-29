@@ -1,0 +1,21 @@
+# CyPakyr — Version history
+
+## 0.1.0 — 2026-11-29
+
+First complete implementation of the execution plan (milestones 0 → 4).
+
+* **M0** — CMake package, `Status`/`Result`, XXH64 (streaming), `AssetUuid` v4/v5, `VirtualPath` (anti-traversal,
+  strict UTF-8), `LocalDirMount`, `MemoryMount`, prioritized copy-on-write `Vfs`.
+* **M1** — `.cypak` format v1 (`"CYPAKYR\x01"`), deterministic `PakWriter` (sorted, 4 KB alignment, XXH64
+  dedup with byte confirmation), `PakReader` (mmap / pread, O(log N), `ReadRange`, zero-copy views),
+  `IPakCompressor` + `StoredRaw`, block compression, patch paks with tombstones and chaining, `diffPaks`,
+  `PakArchiveMount`, `cypakyr_cli`.
+* **M2** — `CancelToken`, `AsyncIoQueue` (4 priorities, cancellation, futures, backpressure, telemetry),
+  `FileWatcher` (win32, inotify, FSEvents, polling, mock) with debouncing, `AndroidApkMount`.
+* **M3** — `AssetMeta` + `TextMetaCodec`/`IMetaCodec`, `AssetRegistry` (cycles, scan), `MemoryBudget`,
+  `AssetHandle<T>` (generational, ref-counted), `AssetManager` (async graph loading, LRU eviction, atomic hot-reload).
+* **M4** — security/corruption regression suite, measurements, scripts, examples, optional
+  `CyFoldBridge` / `CyKiveBridge` (OFF by default), consumer handoff.
+
+Format compatibility: `.cypak` v1 and `# cypakyr-meta 1` are frozen; any incompatible change bumps the magic byte /
+meta header.

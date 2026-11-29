@@ -1,0 +1,390 @@
+// CyPakyr — Copyright (c) 2026 MrMybal CyberAlien — MIT License
+// Jalon 2: AsyncIoQueue priorities, cancellation, concurrent ReadRange, stress; FileWatcher debounce + backends.
+#include "TestHarness.h"
+
+#include <atomic>
+#include <cstring>
+#include <mutex>
+#include <thread>
+
+using namespace cypakyr;
+using namespace cypakyr::test;
+using namespace std::chrono_literals;
+
+namespace {
+
+ByteBuffer pattern(std::size_t size, std::uint32_t seed) {
+    ByteBuffer b(size);
+    std::uint32_t x = seed * 2654435761u + 7;
+    for (auto& v : b) {
+        x = x * 1664525u + 1013904223u;
+        v = static_cast<Byte>(x >> 24);
+    }
+    return b;
+}
+
+/// Wraps a mount and sleeps on every read: makes in-flight cancellation deterministic.
+class SlowMount final : public IMount {
+public:
+    SlowMount(std::shared_ptr<IMount> inner, std::chrono::microseconds delay) : inner_(std::move(inner)), delay_(delay) {}
+    std::string_view kind() const noexcept override { return "Slow"; }
+    Result<FileStat> stat(std::string_view rel) const override { return inner_->stat(rel); }
+    Result<std::size_t> readRange(std::string_view rel, std::uint64_t offset, MutableByteSpan dst) const override {
+        reads.fetch_add(1);
+        std::this_thread::sleep_for(delay_);
+        return inner_->readRange(rel, offset, dst);
+    }
+    Status list(std::string_view relDir, std::vector<DirEntry>& out) const override { return inner_->list(relDir, out); }
+    mutable std::atomic<int> reads{0};
+
+private:
+    std::shared_ptr<IMount> inner_;
+    std::chrono::microseconds delay_;
+};
+
+VirtualPath vp(std::string_view s) { return VirtualPath::parse(s).value(); }
+
+void testPriorityOrder(TestContext& ctx) {
+    auto vfs = std::make_shared<Vfs>();
+    auto mem = std::make_shared<MemoryMount>();
+    CHECK(mem->addFile("f.bin", "x").ok());
+    CHECK(vfs->mount("/", mem, 0).ok());
+    AsyncIoQueueConfig cfg;
+    cfg.workerCount = 1;
+    cfg.startPaused = true;
+    AsyncIoQueue queue(vfs, cfg);
+    std::mutex m;
+    std::vector<std::pair<int, int>> order; // (priority, sequence)
+    for (int i = 0; i < 40; ++i) {
+        const auto prio = static_cast<IoPriority>(3 - (i % 4));
+        auto id = queue.readFile(vp("/f.bin"), prio, [&, i, prio](IoResult& r) {
+            std::lock_guard lock(m);
+            if (r.status.ok()) {
+                order.emplace_back(static_cast<int>(prio), i);
+            }
+        });
+        CHECK(id.ok());
+    }
+    CHECK_EQ(queue.pendingCount(), 40u);
+    CHECK(queue.isPaused());
+    queue.resume();
+    queue.waitIdle();
+    CHECK_EQ(order.size(), 40u);
+    bool sorted = true;
+    for (std::size_t k = 1; k < order.size(); ++k) {
+        const auto& a = order[k - 1];
+        const auto& b = order[k];
+        sorted = sorted && (a.first < b.first || (a.first == b.first && a.second < b.second));
+    }
+    CHECK(sorted); // Critical..Background, FIFO within a level
+    const auto t = queue.telemetry();
+    CHECK_EQ(t.completed, 40u);
+    CHECK_EQ(t.completedByPriority[0], 10u);
+    CHECK_EQ(t.pending, 0u);
+}
+
+void testCancellation(TestContext& ctx) {
+    auto vfs = std::make_shared<Vfs>();
+    auto mem = std::make_shared<MemoryMount>();
+    CHECK(mem->addFile("big.bin", pattern(1u << 20, 1)).ok());
+    auto slow = std::make_shared<SlowMount>(mem, 500us);
+    CHECK(vfs->mount("/", slow, 0).ok());
+
+    AsyncIoQueueConfig cfg;
+    cfg.workerCount = 2;
+    cfg.chunkSize = 4096;
+    cfg.startPaused = true;
+    AsyncIoQueue queue(vfs, cfg);
+
+    // 1. Token cancelled before execution.
+    auto token = CancelToken::create();
+    std::atomic<int> callbacks{0};
+    Status tokenStatus;
+    CHECK(queue.readFile(vp("/big.bin"), IoPriority::Normal, [&](IoResult& r) {
+        tokenStatus = r.status;
+        callbacks.fetch_add(1);
+    }, token).ok());
+    token.cancel();
+    CHECK(token.isCancelled());
+    CHECK(!CancelToken().isCancelled() && !CancelToken().canBeCancelled());
+
+    // 2. cancel(id) is delivered even while the queue is paused.
+    Status idStatus;
+    std::size_t idBytes = 1;
+    auto id = queue.readFile(vp("/big.bin"), IoPriority::Background, [&](IoResult& r) {
+        idStatus = r.status;
+        idBytes = r.data.size();
+        callbacks.fetch_add(1);
+    }).value();
+    CHECK(queue.cancel(id));
+    for (int i = 0; i < 200 && callbacks.load() < 1; ++i) {
+        std::this_thread::sleep_for(5ms);
+    }
+    CHECK_EQ(idStatus.code(), ErrorCode::Cancelled);
+    CHECK_EQ(idBytes, 0u);
+    queue.resume();
+    queue.waitIdle();
+    CHECK_EQ(tokenStatus.code(), ErrorCode::Cancelled);
+    CHECK_EQ(callbacks.load(), 2);
+    CHECK(!queue.cancel(id)); // already completed
+    CHECK(!queue.cancel(987654));
+
+    // 3. In-flight cancellation between chunks (256 chunks x 0.5 ms).
+    auto inflight = queue.readFileAsync(vp("/big.bin"), IoPriority::High);
+    for (int i = 0; i < 400 && slow->reads.load() < 3; ++i) {
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(queue.cancel(inflight->id()));
+    IoResult r = inflight->take();
+    CHECK_EQ(r.status.code(), ErrorCode::Cancelled);
+    CHECK(r.data.empty());
+    CHECK(slow->reads.load() < 256);
+
+    const auto t = queue.telemetry();
+    CHECK_EQ(t.cancelled, 3u);
+    CHECK_EQ(t.completed, 0u);
+}
+
+void testConcurrentRanges(TestContext& ctx) {
+    const ByteBuffer data = pattern(4u << 20, 2);
+    auto vfs = std::make_shared<Vfs>();
+    auto mem = std::make_shared<MemoryMount>();
+    CHECK(mem->addFile("stream/terrain.cytex", data).ok());
+    CHECK(vfs->mount("/", mem, 0).ok());
+
+    // Same data inside a memory-mapped .cypak (4 KB aligned pages).
+    TempDir tmp("async_pak");
+    PakWriter writer;
+    CHECK(writer.addFile("pak/terrain.cytex", data).ok());
+    CHECK(writer.writeToFile(tmp.path() / "t.cypak").ok());
+    CHECK(vfs->mount("/", PakArchiveMount::open(tmp.path() / "t.cypak").value(), 0).ok());
+
+    AsyncIoQueueConfig cfg;
+    cfg.workerCount = 8;
+    AsyncIoQueue queue(vfs, cfg);
+    std::atomic<int> mismatches{0};
+    std::atomic<int> done{0};
+    std::vector<std::thread> producers;
+    for (int t = 0; t < 4; ++t) {
+        producers.emplace_back([&, t] {
+            std::mt19937 rng(static_cast<unsigned>(100 + t));
+            for (int i = 0; i < 250; ++i) {
+                const std::uint64_t page = rng() % 1024;
+                const std::uint64_t size = 1 + rng() % 16384;
+                const ByteRange range{page * 4096, std::min<std::uint64_t>(size, data.size() - page * 4096)};
+                const char* path = (i % 2 == 0) ? "/stream/terrain.cytex" : "/pak/terrain.cytex";
+                const auto prio = static_cast<IoPriority>(rng() % 4);
+                auto id = queue.readRange(vp(path), range, prio, [&, range](IoResult& r) {
+                    if (!r.status.ok() || r.data.size() != range.size || !(r.range == range) ||
+                        std::memcmp(r.data.data(), data.data() + range.offset, range.size) != 0) {
+                        mismatches.fetch_add(1);
+                    }
+                    done.fetch_add(1);
+                });
+                if (!id) {
+                    mismatches.fetch_add(1);
+                }
+            }
+        });
+    }
+    for (auto& p : producers) {
+        p.join();
+    }
+    queue.waitIdle();
+    CHECK_EQ(done.load(), 1000);
+    CHECK_EQ(mismatches.load(), 0);
+    const auto t = queue.telemetry();
+    CHECK_EQ(t.submitted, 1000u);
+    CHECK_EQ(t.completed, 1000u);
+    CHECK(t.bytesRead > 0);
+    CHECK(t.latencyP99Ms >= t.latencyP50Ms);
+    CHECK(t.latencyMaxMs >= t.latencyP99Ms);
+    CHECK(t.throughputMBps > 0.0);
+
+    // Whole-file reads through the queue are XXH64-verified for archives.
+    auto whole = queue.readFileAsync(vp("/pak/terrain.cytex"), IoPriority::Critical)->take();
+    CHECK(whole.status.ok() && whole.data == data);
+}
+
+void testErrorsBackpressureAndShutdown(TestContext& ctx) {
+    auto vfs = std::make_shared<Vfs>();
+    auto mem = std::make_shared<MemoryMount>();
+    CHECK(mem->addFile("a.bin", "abcdef").ok());
+    CHECK(vfs->mount("/", mem, 0).ok());
+    {
+        AsyncIoQueue queue(vfs);
+        CHECK_EQ(queue.readFileAsync(vp("/missing.bin"))->take().status.code(), ErrorCode::NotFound);
+        CHECK_EQ(queue.readRangeAsync(vp("/a.bin"), ByteRange{4, 3})->take().status.code(), ErrorCode::InvalidArgument);
+        auto ok = queue.readRangeAsync(vp("/a.bin"), ByteRange{2, 3})->take();
+        CHECK(ok.status.ok() && toString(ok.data) == "cde");
+        // A throwing callback does not kill the worker.
+        CHECK(queue.readFile(vp("/a.bin"), IoPriority::Normal, [](IoResult&) { throw std::runtime_error("boom"); }).ok());
+        queue.waitIdle();
+        CHECK(queue.readFileAsync(vp("/a.bin"))->take().status.ok());
+        CHECK_EQ(queue.telemetry().failed, 2u);
+    }
+    {
+        AsyncIoQueueConfig cfg;
+        cfg.maxPending = 3;
+        cfg.startPaused = true;
+        AsyncIoQueue queue(vfs, cfg);
+        std::atomic<int> cancelled{0};
+        auto cb = [&](IoResult& r) {
+            if (r.status.code() == ErrorCode::Cancelled) {
+                cancelled.fetch_add(1);
+            }
+        };
+        CHECK(queue.readFile(vp("/a.bin"), IoPriority::Normal, cb).ok());
+        CHECK(queue.readFile(vp("/a.bin"), IoPriority::Normal, cb).ok());
+        CHECK(queue.readFile(vp("/a.bin"), IoPriority::Normal, cb).ok());
+        CHECK_EQ(queue.readFile(vp("/a.bin"), IoPriority::Normal, cb).code(), ErrorCode::Busy);
+        CHECK(!queue.waitIdleFor(20ms));
+        queue.shutdown(); // pending work completes as Cancelled, exactly once
+        CHECK_EQ(cancelled.load(), 3);
+        CHECK_EQ(queue.readFile(vp("/a.bin"), IoPriority::Normal, cb).code(), ErrorCode::Cancelled);
+        CHECK_EQ(queue.readFileAsync(vp("/a.bin"))->take().status.code(), ErrorCode::Cancelled);
+        queue.shutdown(); // idempotent
+    }
+}
+
+void testStressMixed(TestContext& ctx) {
+    auto vfs = std::make_shared<Vfs>();
+    auto mem = std::make_shared<MemoryMount>();
+    for (int i = 0; i < 64; ++i) {
+        CHECK(mem->addFile("f" + std::to_string(i), pattern(1000 + static_cast<std::size_t>(i) * 37, static_cast<std::uint32_t>(i))).ok());
+    }
+    CHECK(vfs->mount("/", mem, 0).ok());
+    AsyncIoQueueConfig cfg;
+    cfg.workerCount = 6;
+    cfg.chunkSize = 4096;
+    AsyncIoQueue queue(vfs, cfg);
+    std::atomic<int> completions{0};
+    std::atomic<int> wrong{0};
+    std::vector<CancelToken> tokens;
+    for (int i = 0; i < 1000; ++i) {
+        auto token = CancelToken::create();
+        const int file = i % 64;
+        auto id = queue.readFile(vp("/f" + std::to_string(file)), static_cast<IoPriority>(i % 4),
+                                 [&, file](IoResult& r) {
+                                     completions.fetch_add(1);
+                                     if (r.status.ok() && r.data != pattern(1000 + static_cast<std::size_t>(file) * 37,
+                                                                            static_cast<std::uint32_t>(file))) {
+                                         wrong.fetch_add(1);
+                                     }
+                                     if (!r.status.ok() && r.status.code() != ErrorCode::Cancelled) {
+                                         wrong.fetch_add(1);
+                                     }
+                                 },
+                                 token);
+        CHECK(id.ok());
+        if (i % 3 == 0) {
+            token.cancel();
+        }
+        tokens.push_back(token);
+    }
+    queue.waitIdle();
+    CHECK_EQ(completions.load(), 1000); // every request completed exactly once, cancelled or not
+    CHECK_EQ(wrong.load(), 0);
+    const auto t = queue.telemetry();
+    CHECK_EQ(t.completed + t.cancelled, 1000u);
+    CHECK(t.cancelled >= 1u);
+}
+
+void testDebouncerAndMock(TestContext& ctx) {
+    MockFileWatcher w(100ms);
+    CHECK_EQ(w.backendName(), std::string_view("mock"));
+    CHECK(w.watch("/project/assets").ok());
+    CHECK_EQ(w.watchedDirectories().size(), 1u);
+    std::vector<FileChangeEvent> ev;
+
+    w.inject("/p/a.png", FileChangeKind::Modified);
+    w.advance(50ms);
+    w.inject("/p/a.png", FileChangeKind::Modified); // burst restarts the quiet period
+    w.advance(60ms);
+    CHECK_EQ(w.poll(ev), 0u);
+    w.advance(50ms);
+    CHECK_EQ(w.poll(ev), 1u);
+    CHECK(ev.size() == 1u && ev[0].path == std::filesystem::path("/p/a.png") && ev[0].kind == FileChangeKind::Modified);
+    ev.clear();
+    CHECK_EQ(w.poll(ev), 0u);
+
+    w.inject("/p/new.png", FileChangeKind::Added);
+    w.inject("/p/new.png", FileChangeKind::Modified);       // Added + Modified = Added
+    w.inject("/p/tmp.swp", FileChangeKind::Added);
+    w.inject("/p/tmp.swp", FileChangeKind::Removed);        // transient file: dropped
+    w.inject("/p/saved.txt", FileChangeKind::Removed);
+    w.inject("/p/saved.txt", FileChangeKind::Added);        // delete + recreate (atomic save) = Modified
+    w.inject("/p/gone.txt", FileChangeKind::Modified);
+    w.inject("/p/gone.txt", FileChangeKind::Removed);       // = Removed
+    w.advance(100ms);
+    CHECK_EQ(w.poll(ev), 3u);
+    CHECK(ev.size() == 3u && ev[0].path == std::filesystem::path("/p/gone.txt") && ev[0].kind == FileChangeKind::Removed &&
+          ev[1].path == std::filesystem::path("/p/new.png") && ev[1].kind == FileChangeKind::Added &&
+          ev[2].path == std::filesystem::path("/p/saved.txt") && ev[2].kind == FileChangeKind::Modified);
+    CHECK_EQ(std::string(toString(FileChangeKind::Added)), std::string("Added"));
+    w.unwatchAll();
+    CHECK(w.watchedDirectories().empty());
+}
+
+bool waitForEvent(IFileWatcher& w, const std::filesystem::path& path, FileChangeKind kind,
+                  std::vector<FileChangeEvent>& seen) {
+    std::error_code ec;
+    const auto target = std::filesystem::weakly_canonical(path, ec);
+    for (int i = 0; i < 300; ++i) {
+        w.poll(seen);
+        for (const auto& e : seen) {
+            if (std::filesystem::weakly_canonical(e.path, ec) == target && e.kind == kind) {
+                return true;
+            }
+        }
+        std::this_thread::sleep_for(20ms);
+    }
+    return false;
+}
+
+void testRealWatcher(TestContext& ctx, std::unique_ptr<IFileWatcher> w) {
+    TempDir tmp(std::string("watch_") + std::string(w->backendName()));
+    tmp.writeFile("assets/existing.txt", "v1");
+    tmp.writeFile("assets/sub/deep.txt", "d1");
+    std::this_thread::sleep_for(50ms);
+    CHECK(w->watch(tmp.path() / "assets", true).ok());
+    CHECK_EQ(w->watch(tmp.path() / "nope", true).code(), ErrorCode::NotFound);
+    // Native backends must see changes made right after watch() returns (no settling delay).
+
+    std::vector<FileChangeEvent> seen;
+    tmp.writeFile("assets/created.txt", "new");
+    CHECK(waitForEvent(*w, tmp.path() / "assets" / "created.txt", FileChangeKind::Added, seen));
+    seen.clear();
+    std::this_thread::sleep_for(50ms);
+    tmp.writeFile("assets/existing.txt", "v2-longer");
+    CHECK(waitForEvent(*w, tmp.path() / "assets" / "existing.txt", FileChangeKind::Modified, seen));
+    seen.clear();
+    tmp.writeFile("assets/sub/deep.txt", "d2-longer");
+    CHECK(waitForEvent(*w, tmp.path() / "assets" / "sub" / "deep.txt", FileChangeKind::Modified, seen));
+    seen.clear();
+    std::filesystem::remove(tmp.path() / "assets" / "created.txt");
+    CHECK(waitForEvent(*w, tmp.path() / "assets" / "created.txt", FileChangeKind::Removed, seen));
+
+    // Native event -> virtual path (what the AssetManager hot-reload does).
+    Vfs vfs;
+    CHECK(vfs.mount("/game", LocalDirMount::create(tmp.path() / "assets").value(), MountPriorities::DevLocal).ok());
+    const auto vps = vfs.virtualPathsFromNative(tmp.path() / "assets" / "sub" / "deep.txt");
+    CHECK(vps.size() == 1u && vps[0].str() == "/game/sub/deep.txt");
+    w->unwatchAll();
+    std::cout << "  watcher backend '" << w->backendName() << "' OK\n";
+}
+
+} // namespace
+
+int main() {
+    TestContext ctx;
+    testPriorityOrder(ctx);
+    testCancellation(ctx);
+    testConcurrentRanges(ctx);
+    testErrorsBackpressureAndShutdown(ctx);
+    testStressMixed(ctx);
+    testDebouncerAndMock(ctx);
+    testRealWatcher(ctx, createFileWatcher(FileWatcherConfig{50ms, 100ms}));
+    testRealWatcher(ctx, createPollingFileWatcher(FileWatcherConfig{50ms, 100ms}));
+    return ctx.summary("AsyncIoRegression");
+}

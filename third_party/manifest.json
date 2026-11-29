@@ -1,0 +1,6 @@
+{
+  "project": "CyPakyr",
+  "policy": "zero-external-dependencies",
+  "note": "CyPakyr is pure C++20 + minimal OS APIs isolated in src/platform. Nothing is downloaded at CMake configure time.",
+  "dependencies": []
+}

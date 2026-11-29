@@ -1,0 +1,13 @@
+/build/
+/out/
+/.vs/
+/.vscode/
+/.idea/
+*.user
+*.pdb
+*.ilk
+*.obj
+*.o
+*.cypak.tmp
+CMakeUserPresets.json
+__pycache__/

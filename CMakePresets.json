@@ -1,0 +1,71 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CYPAKYR_BUILD_TESTS": "ON",
+        "CYPAKYR_BUILD_EXAMPLES": "ON",
+        "CYPAKYR_BUILD_CLI": "ON",
+        "CYPAKYR_ENABLE_CYFOLD": "OFF",
+        "CYPAKYR_ENABLE_CYKIVE": "OFF"
+      }
+    },
+    {
+      "name": "windows-msvc-release",
+      "displayName": "Windows MSVC x64 Release",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "CYPAKYR_BUILD_MEASUREMENTS": "ON" }
+    },
+    {
+      "name": "windows-msvc-debug",
+      "displayName": "Windows MSVC x64 Debug",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "windows-msvc-asan",
+      "displayName": "Windows MSVC x64 Debug + ASan",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CYPAKYR_SANITIZE_ADDRESS": "ON" }
+    },
+    {
+      "name": "unix-release",
+      "displayName": "Linux/macOS Release",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "CYPAKYR_BUILD_MEASUREMENTS": "ON" }
+    },
+    {
+      "name": "unix-asan",
+      "displayName": "Linux/macOS Debug + ASan/UBSan",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CYPAKYR_SANITIZE_ADDRESS": "ON" }
+    },
+    {
+      "name": "unix-tsan",
+      "displayName": "Linux/macOS Debug + TSan",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CYPAKYR_SANITIZE_THREAD": "ON" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows-msvc-release", "configurePreset": "windows-msvc-release" },
+    { "name": "windows-msvc-debug", "configurePreset": "windows-msvc-debug" },
+    { "name": "windows-msvc-asan", "configurePreset": "windows-msvc-asan" },
+    { "name": "unix-release", "configurePreset": "unix-release" },
+    { "name": "unix-asan", "configurePreset": "unix-asan" },
+    { "name": "unix-tsan", "configurePreset": "unix-tsan" }
+  ],
+  "testPresets": [
+    { "name": "windows-msvc-release", "configurePreset": "windows-msvc-release", "output": { "outputOnFailure": true } },
+    { "name": "windows-msvc-debug", "configurePreset": "windows-msvc-debug", "output": { "outputOnFailure": true } },
+    { "name": "windows-msvc-asan", "configurePreset": "windows-msvc-asan", "output": { "outputOnFailure": true } },
+    { "name": "unix-release", "configurePreset": "unix-release", "output": { "outputOnFailure": true } },
+    { "name": "unix-asan", "configurePreset": "unix-asan", "output": { "outputOnFailure": true } },
+    { "name": "unix-tsan", "configurePreset": "unix-tsan", "output": { "outputOnFailure": true } }
+  ]
+}

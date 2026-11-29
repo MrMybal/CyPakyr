@@ -1,0 +1,17 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+
+set(CyPakyr_ENABLE_CYFOLD @CYPAKYR_ENABLE_CYFOLD@)
+set(CyPakyr_ENABLE_CYKIVE @CYPAKYR_ENABLE_CYKIVE@)
+if(CyPakyr_ENABLE_CYKIVE)
+    find_dependency(CyKive CONFIG)
+endif()
+if(CyPakyr_ENABLE_CYFOLD)
+    find_dependency(CyFold CONFIG)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/CyPakyrTargets.cmake")
+
+check_required_components(CyPakyr)
