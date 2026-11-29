@@ -18,8 +18,8 @@ void IoTelemetry::onSubmitted() noexcept {
     ++counters_.submitted;
 }
 
-void IoTelemetry::onFinished(IoPriority priority, bool ok, bool cancelled, std::uint64_t bytes, double latencyMs,
-                             double busySeconds) noexcept {
+void IoTelemetry::onFinished(IoPriority priority, bool ok, bool cancelled, std::uint64_t bytesRead,
+                             std::uint64_t bytesWritten, double latencyMs, double busySeconds) noexcept {
     std::lock_guard lock(mutex_);
     if (cancelled) {
         ++counters_.cancelled;
@@ -29,7 +29,8 @@ void IoTelemetry::onFinished(IoPriority priority, bool ok, bool cancelled, std::
     } else {
         ++counters_.failed;
     }
-    counters_.bytesRead += bytes;
+    counters_.bytesRead += bytesRead;
+    counters_.bytesWritten += bytesWritten;
     counters_.busySeconds += busySeconds;
     counters_.latencyMaxMs = std::max(counters_.latencyMaxMs, latencyMs);
     if (latencies_.size() < kLatencyWindow) {
@@ -108,7 +109,7 @@ void IoFuture::fulfil(IoResult&& result) {
 // AsyncIoQueue
 // ---------------------------------------------------------------------------------------------------------
 
-AsyncIoQueue::AsyncIoQueue(std::shared_ptr<const Vfs> vfs, AsyncIoQueueConfig config)
+AsyncIoQueue::AsyncIoQueue(std::shared_ptr<Vfs> vfs, AsyncIoQueueConfig config)
     : vfs_(std::move(vfs)), config_(config), paused_(config.startPaused) {
     config_.workerCount = std::max<std::size_t>(1, config_.workerCount);
     config_.chunkSize = std::max<std::size_t>(4096, config_.chunkSize);
@@ -129,7 +130,8 @@ bool AsyncIoQueue::hasWorkLocked() const noexcept {
     return false;
 }
 
-Result<IoRequestId> AsyncIoQueue::submit(const VirtualPath& path, std::optional<ByteRange> range, IoPriority priority,
+Result<IoRequestId> AsyncIoQueue::submit(const VirtualPath& path, std::optional<ByteRange> range,
+                                         std::shared_ptr<const ByteBuffer> writeData, IoPriority priority,
                                          IoCallback callback, CancelToken cancel) {
     if (static_cast<std::size_t>(priority) >= kIoPriorityCount) {
         return Status(ErrorCode::InvalidArgument, "invalid priority");
@@ -140,6 +142,7 @@ Result<IoRequestId> AsyncIoQueue::submit(const VirtualPath& path, std::optional<
     auto request = std::make_shared<Request>();
     request->path = path;
     request->range = range;
+    request->writeData = std::move(writeData);
     request->priority = priority;
     request->callback = std::move(callback);
     request->external = std::move(cancel);
@@ -166,12 +169,35 @@ Result<IoRequestId> AsyncIoQueue::submit(const VirtualPath& path, std::optional<
 
 Result<IoRequestId> AsyncIoQueue::readFile(const VirtualPath& path, IoPriority priority, IoCallback callback,
                                            CancelToken cancel) {
-    return submit(path, std::nullopt, priority, std::move(callback), std::move(cancel));
+    return submit(path, std::nullopt, nullptr, priority, std::move(callback), std::move(cancel));
+}
+
+Result<IoRequestId> AsyncIoQueue::writeFile(const VirtualPath& path, ByteBuffer data, IoPriority priority,
+                                            IoCallback callback, CancelToken cancel) {
+    return submit(path, std::nullopt, std::make_shared<const ByteBuffer>(std::move(data)), priority,
+                  std::move(callback), std::move(cancel));
+}
+
+std::shared_ptr<IoFuture> AsyncIoQueue::writeFileAsync(const VirtualPath& path, ByteBuffer data, IoPriority priority,
+                                                       CancelToken cancel) {
+    auto future = std::make_shared<IoFuture>();
+    auto id = writeFile(path, std::move(data), priority, [future](IoResult& r) { future->fulfil(std::move(r)); },
+                        std::move(cancel));
+    if (!id) {
+        IoResult failed;
+        failed.status = id.status();
+        failed.path = path;
+        failed.priority = priority;
+        future->fulfil(std::move(failed));
+    } else {
+        future->id_ = *id;
+    }
+    return future;
 }
 
 Result<IoRequestId> AsyncIoQueue::readRange(const VirtualPath& path, ByteRange range, IoPriority priority,
                                             IoCallback callback, CancelToken cancel) {
-    return submit(path, range, priority, std::move(callback), std::move(cancel));
+    return submit(path, range, nullptr, priority, std::move(callback), std::move(cancel));
 }
 
 std::shared_ptr<IoFuture> AsyncIoQueue::readFileAsync(const VirtualPath& path, IoPriority priority,
@@ -334,9 +360,10 @@ void AsyncIoQueue::workerLoop() {
         const auto end = std::chrono::steady_clock::now();
         result.latencyMs = std::chrono::duration<double, std::milli>(end - request->submitted).count();
         const bool cancelled = result.status.code() == ErrorCode::Cancelled;
+        const bool isWrite = request->writeData != nullptr;
         telemetry_.onFinished(request->priority, result.status.ok(), cancelled,
-                              result.status.ok() ? result.data.size() : 0,
-                              result.latencyMs, std::chrono::duration<double>(end - begin).count());
+                              (result.status.ok() && !isWrite) ? result.data.size() : 0,
+                              (result.status.ok() && isWrite) ? request->writeData->size() : 0, result.latencyMs, std::chrono::duration<double>(end - begin).count());
         if (request->callback) {
             try {
                 request->callback(result);
@@ -361,6 +388,12 @@ void AsyncIoQueue::execute(Request& request, IoResult& result) const {
     };
     if (isCancelled()) {
         result.status = Status(ErrorCode::Cancelled, "request cancelled");
+        return;
+    }
+    if (request.writeData) {
+        // Not interruptible once started: the mount writes atomically (temp file + rename) or not at all.
+        result.status = vfs_->write(request.path, *request.writeData);
+        result.range = ByteRange{0, result.status.ok() ? request.writeData->size() : 0};
         return;
     }
     auto resolved = vfs_->resolve(request.path);

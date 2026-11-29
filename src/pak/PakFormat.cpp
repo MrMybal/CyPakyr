@@ -47,7 +47,8 @@ void encodePreamble(const PakIndexPreamble& p, std::uint8_t out[kIndexPreambleSi
     storeU32(out + 8, p.blockCount);
     storeU32(out + 12, p.stringTableSize);
     storeU64(out + 16, p.baseIndexChecksum);
-    storeU64(out + 24, p.reserved);
+    storeU32(out + 24, p.pageSize);
+    storeU32(out + 28, p.pageHashCount);
 }
 
 void decodePreamble(const std::uint8_t in[kIndexPreambleSize], PakIndexPreamble& p) noexcept {
@@ -56,7 +57,8 @@ void decodePreamble(const std::uint8_t in[kIndexPreambleSize], PakIndexPreamble&
     p.blockCount = loadU32(in + 8);
     p.stringTableSize = loadU32(in + 12);
     p.baseIndexChecksum = loadU64(in + 16);
-    p.reserved = loadU64(in + 24);
+    p.pageSize = loadU32(in + 24);
+    p.pageHashCount = loadU32(in + 28);
 }
 
 void encodeEntry(const PakEntryRecord& e, std::uint8_t out[kEntryRecordSize]) noexcept {

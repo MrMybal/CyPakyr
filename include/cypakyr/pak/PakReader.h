@@ -8,6 +8,7 @@
 #include "cypakyr/pak/PakFormat.h"
 #include "cypakyr/vfs/MountPoint.h"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -25,8 +26,11 @@ struct PakOpenOptions {
     std::uint64_t maxIndexSize = 512ull << 20;
     std::uint32_t maxEntryCount = 1u << 24;
     std::uint64_t maxEntrySize = 16ull << 30;
-    /// Verify the XXH64 content hash on every readAll() (ReadRange cannot, it sees only part of the data).
+    /// Verify the XXH64 content hash on every readAll().
     bool verifyContentOnReadAll = true;
+    /// Verify the page hashes of every byte range read (ReadRange, blocks, mappedView) when the archive carries a
+    /// page-hash table. Each page is verified once, then remembered (mounted archives must be immutable).
+    bool verifyPages = true;
     /// Codecs available for block-compressed entries (null = StoredRaw only).
     std::shared_ptr<const PakCompressorRegistry> compressors;
 };
@@ -73,6 +77,9 @@ public:
     [[nodiscard]] std::uint64_t baseIndexChecksum() const noexcept { return baseIndexChecksum_; }
     [[nodiscard]] std::uint64_t archiveSize() const noexcept { return source_->size(); }
     [[nodiscard]] bool isMemoryMapped() const noexcept { return source_->mappedData() != nullptr; }
+    /// True when every byte range read from this archive is integrity-checked (page-hash table present).
+    [[nodiscard]] bool hasPageHashes() const noexcept { return !pageHashes_.empty(); }
+    [[nodiscard]] std::uint32_t pageHashSize() const noexcept { return pageSize_; }
 
     [[nodiscard]] std::size_t entryCount() const noexcept { return entries_.size(); }
     [[nodiscard]] std::span<const PakEntryInfo> entries() const noexcept { return entries_; }
@@ -99,6 +106,8 @@ private:
     PakReader() = default;
     [[nodiscard]] Status load();
     [[nodiscard]] Status readBlock(const PakEntryInfo& e, std::uint32_t blockIndex, MutableByteSpan dst) const;
+    /// Verifies the pages covering file bytes [offset, offset + size) (no-op without page hashes).
+    [[nodiscard]] Status verifyPages(std::uint64_t offset, std::uint64_t size, bool force = false) const;
     [[nodiscard]] std::size_t lowerBound(std::string_view key) const noexcept;
 
     std::shared_ptr<IByteSource> source_;
@@ -108,6 +117,9 @@ private:
     std::vector<char> strings_;
     std::vector<PakEntryInfo> entries_;
     std::vector<pak::PakBlockRecord> blocks_;
+    std::uint32_t pageSize_ = 0;
+    std::vector<std::uint64_t> pageHashes_;
+    std::unique_ptr<std::atomic<std::uint8_t>[]> pageVerified_; ///< 1 once a page has been verified
 };
 
 /// Mounts a .cypak archive into the VFS. Tombstones in patch paks hide files from lower-priority mounts.

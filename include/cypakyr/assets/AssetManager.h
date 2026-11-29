@@ -23,6 +23,11 @@ struct AssetManagerConfig {
     /// Hard budgets: an asset that cannot fit even after evicting every unreferenced asset of its category fails
     /// with ErrorCode::OutOfBudget. Soft budgets (default) keep it and report the overflow in stats.
     bool hardBudgets = false;
+    /// After a successful hot-reload, resident assets depending on the reloaded one are reloaded too (transitively),
+    /// so that their finalizeOnMain sees the new dependency data.
+    bool reloadDependents = true;
+    /// Codec used to re-read "<asset>.meta" files changed on disk during hot-reload (null = TextMetaCodec).
+    std::shared_ptr<const IMetaCodec> metaCodec;
 };
 
 struct AssetManagerStats {
@@ -32,6 +37,8 @@ struct AssetManagerStats {
     std::size_t evictions = 0;
     std::size_t reloads = 0;    ///< successful hot-reloads
     std::size_t reloadFailures = 0;
+    std::size_t metaReloads = 0;   ///< .meta files re-read from disk (registry updated)
+    std::size_t rescans = 0;       ///< watcher overflows handled by comparing source stamps
     std::uint64_t bytesUsed = 0;
 };
 
@@ -46,8 +53,11 @@ using AssetReloadCallback = std::function<void(const AssetUuid& uuid, const Stat
 /// decodeOnWorker (worker thread) -> pollCompleted() on the main thread: finalizeOnMain once every dependency is
 /// Ready -> Ready. Loaded assets hold handles on their dependencies, so a dependency is never evicted before its
 /// dependents. Budgets: unreferenced Ready assets (refCount == 0) are evicted in LRU order when their category
-/// exceeds its quota. Hot-reload: FileWatcher events (or requestReload) re-read and decode the file into a
-/// temporary, then swap it atomically into the existing slot; handles stay valid and subscribers are notified.
+/// exceeds its quota (only that category's slots are examined). Hot-reload: FileWatcher events (or requestReload)
+/// re-read and decode the file into a temporary, then swap it atomically into the existing slot; handles stay valid,
+/// dependents are reloaded in cascade and subscribers are notified. A changed "<asset>.meta" updates the registry
+/// (type, category, dependencies, properties) and reloads the asset; a watcher overflow triggers a rescan that
+/// reloads every resident asset whose source size/modification stamp changed.
 ///
 /// Threading: every public method must be called from the main thread, except handle operations (any thread).
 class AssetManager {

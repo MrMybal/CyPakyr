@@ -16,6 +16,7 @@ const char* toString(FileChangeKind kind) noexcept {
     case FileChangeKind::Added: return "Added";
     case FileChangeKind::Modified: return "Modified";
     case FileChangeKind::Removed: return "Removed";
+    case FileChangeKind::Overflow: return "Overflow";
     }
     return "Unknown";
 }
@@ -26,10 +27,16 @@ const char* toString(FileChangeKind kind) noexcept {
 
 void FileChangeDebouncer::push(const std::filesystem::path& path, FileChangeKind kind, Clock::time_point now) {
     std::lock_guard lock(mutex_);
+    if (kind == FileChangeKind::Overflow) {
+        auto& p = pending_[path];
+        p.overflow = true;
+        p.last = now;
+        return;
+    }
     const bool existsNow = kind != FileChangeKind::Removed;
     auto it = pending_.find(path);
     if (it == pending_.end()) {
-        pending_.emplace(path, Pending{existsNow, kind != FileChangeKind::Added, now});
+        pending_.emplace(path, Pending{existsNow, kind != FileChangeKind::Added, false, now});
         return;
     }
     it->second.existsNow = existsNow;
@@ -45,7 +52,10 @@ std::size_t FileChangeDebouncer::collect(std::vector<FileChangeEvent>& out, Cloc
             continue;
         }
         const Pending& p = it->second;
-        if (p.existedBefore || p.existsNow) { // created and deleted within one burst: nothing to report
+        if (p.overflow) {
+            out.push_back(FileChangeEvent{it->first, FileChangeKind::Overflow});
+            ++added;
+        } else if (p.existedBefore || p.existsNow) { // created and deleted within one burst: nothing to report
             const FileChangeKind kind = !p.existsNow     ? FileChangeKind::Removed
                                         : p.existedBefore ? FileChangeKind::Modified
                                                           : FileChangeKind::Added;

@@ -6,6 +6,7 @@
 #include "cypakyr/vfs/VirtualPath.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -143,7 +144,8 @@ Status LocalDirMount::list(std::string_view relDir, std::vector<DirEntry>& out) 
     std::vector<DirEntry> entries;
     for (std::filesystem::directory_iterator it(*full, ec), end; !ec && it != end; it.increment(ec)) {
         std::string name = detail::utf8FromPath(it->path().filename());
-        if (!VirtualPath::validateRelative(name).ok() || name.find('/') != std::string::npos) {
+        if (!VirtualPath::validateRelative(name).ok() || name.find('/') != std::string::npos ||
+            name.find(".cypakyr-tmp-") != std::string::npos) {
             continue; // not representable as a safe virtual path: invisible through the VFS
         }
         std::error_code entryEc;
@@ -182,8 +184,10 @@ Status LocalDirMount::write(std::string_view rel, ByteSpan data) {
     if (ec) {
         return Status(ErrorCode::IoError, "cannot create directories: " + ec.message());
     }
+    // Unique temporary name: concurrent writers (AsyncIoQueue workers) never share a temp file.
+    static std::atomic<std::uint64_t> counter{0};
     auto tmp = *full;
-    tmp += ".cypakyr-tmp";
+    tmp += ".cypakyr-tmp-" + std::to_string(counter.fetch_add(1, std::memory_order_relaxed));
     {
         std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
         if (!file) {

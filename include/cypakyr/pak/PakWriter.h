@@ -28,6 +28,9 @@ struct PakWriteOptions {
     std::uint32_t blockSize = pak::kDefaultBlockSize;
     /// Store identical contents once (same XXH64 + size + codec, then byte-for-byte confirmed).
     bool deduplicate = true;
+    /// Granularity of the page-hash table (XXH64 per page of the data region) that lets readers verify every
+    /// ReadRange. Power of two in [512, 1 MiB]; 0 disables the table (smaller index, ranges unverifiable).
+    std::uint32_t pageHashSize = pak::kDefaultPageHashSize;
     std::shared_ptr<const PakCompressorRegistry> compressors;
 };
 

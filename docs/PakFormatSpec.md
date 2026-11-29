@@ -8,6 +8,7 @@ Toutes les valeurs entières sont **little-endian**. Les constantes sont défini
 [48, indexOffset)     Région de données : chaque blob démarre sur un multiple de dataAlignment (4096 par défaut),
                       remplissage par des zéros ; un contenu identique n'est stocké qu'une fois (déduplication)
 [indexOffset, EOF)    Index = préambule (32 o) | entrées (N × 64 o) | blocs (B × 16 o) | table de chaînes (S o)
+                      | hachages de pages (P × 8 o, optionnels : flag PageHashes)
 ```
 
 L'index se termine **exactement** à la fin du fichier (octets en trop = archive refusée).
@@ -21,7 +22,7 @@ L'index se termine **exactement** à la fin du fichier (octets en trop = archive
 | 12 | 4 | `dataAlignment` | puissance de deux ≤ 1 MiB (défaut 4096 : DMA, `mmap`, DirectStorage) |
 | 16 | 8 | `indexOffset` | début de l'index (≥ 48) |
 | 24 | 8 | `indexSize` | taille de l'index ; `indexOffset + indexSize == taille du fichier` |
-| 32 | 4 | `flags` | bit 0 = **Patch** (archive incrémentale pouvant contenir des tombstones) |
+| 32 | 4 | `flags` | bit 0 = **Patch** (archive incrémentale pouvant contenir des tombstones) ; bit 1 = **PageHashes** (table de hachage par page en fin d'index) |
 | 36 | 4 | `headerChecksum` | 32 bits de poids faible de XXH64(en-tête avec ce champ à 0) |
 | 40 | 8 | `indexChecksum` | XXH64 (graine 0) de tout l'index |
 
@@ -34,7 +35,8 @@ L'index se termine **exactement** à la fin du fichier (octets en trop = archive
 | 8 | 4 | `blockCount` |
 | 12 | 4 | `stringTableSize` |
 | 16 | 8 | `baseIndexChecksum` — pour un patch : `indexChecksum` de la couche contre laquelle il a été calculé |
-| 24 | 8 | réservé (0) |
+| 24 | 4 | `pageSize` — granularité des hachages de pages (puissance de deux, 512 o … 1 MiB) ; 0 sans flag PageHashes |
+| 28 | 4 | `pageHashCount` — `ceil(indexOffset / pageSize)` (0 si `indexOffset == 48`) ; 0 sans flag PageHashes |
 
 ## Entrée (64 octets)
 
@@ -71,6 +73,20 @@ Le contenu est découpé en blocs indépendants de `blockSize` (64 KiB par défa
 
 Un `ReadRange` ne lit et ne décompresse que les blocs qui chevauchent la plage demandée.
 
+## Hachages de pages (vérification de `ReadRange`)
+Avec le flag **PageHashes** (activé par défaut, `PakWriteOptions::pageHashSize = 4096`), l'index se termine par
+un XXH64 (8 octets, little-endian) par page de la région de données. La page *i* couvre les octets du fichier
+`[max(i × pageSize, 48), min((i + 1) × pageSize, indexOffset))` : l'en-tête est exclu et les pages restent
+alignées sur les offsets absolus, donc une tuile de 4 Ko alignée ne touche qu'une page.
+
+* Toute lecture (`ReadRange` StoredRaw, blocs compressés avant décompression, `mappedView`) vérifie les pages
+  qu'elle touche ; une page vérifiée est mémorisée (les archives montées sont immuables). `verifyAll` revérifie
+  toutes les pages, remplissage compris.
+* Coût : 8 octets d'index par page (0,2 % à 4 Ko) ; `pageHashSize = 0` supprime la table.
+* `PakOpenOptions::verifyPages = false` désactive la vérification côté lecteur.
+* Compatibilité : c'est une extension du format v1 (même magic `"CYPAKYR\x01"`). Les archives sans le flag
+  (CyPakyr 0.1.0 initial) restent lisibles telles quelles ; les champs 24–31 du préambule y valent 0, comme avant.
+
 ## Déterminisme
 Mêmes fichiers d'entrée ⇒ mêmes octets, quel que soit l'ordre d'insertion ou l'OS : tri canonique, remplissage par
 zéros, aucun horodatage, codecs déterministes, index aligné sur 16 octets après la dernière donnée.
@@ -96,4 +112,6 @@ Magic, checksum d'en-tête, flags connus, alignement, `entryCount ≤ maxEntryCo
 par la **taille réelle** du fichier, `indexSize ≤ maxIndexSize`, puis lecture de l'index et vérification XXH64,
 tailles d'enregistrements, cohérence des sections, bornes de la table de chaînes, chemins canoniques sans traversal,
 `pathHash`, tri strict, bornes données/blocs, cohérence StoredRaw/tombstones, `originalSize ≤ maxEntrySize`.
-À la lecture : `readAll` vérifie le XXH64 du contenu ; les codecs valident leurs flux (entrée non fiable).
+Table de pages : taille valide et nombre exact de pages, sinon `Corrupt` (champs non nuls sans flag inclus).
+À la lecture : chaque plage est vérifiée par ses pages, `readAll` vérifie en plus le XXH64 du contenu ; les codecs
+valident leurs flux (entrée non fiable).

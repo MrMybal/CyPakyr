@@ -36,8 +36,11 @@ target_link_libraries(my_target PRIVATE CyPakyr::CyPakyr)   # ou CyPakyr::Vfs / 
   première importation, puis l'UUID est conservé dans le `.meta` même si le fichier est renommé.
 * **Thread principal** : `AssetManager::*` (sauf les handles, utilisables partout) ; `pollCompleted(budget)` une
   fois par frame. Les loaders décodent sur les workers et finalisent sur le thread principal.
-* **Archives montées immuables** : ne jamais réécrire un `.cypak` pendant qu'il est monté (mmap) ; publier une
-  nouvelle archive (écriture atomique par le `PakWriter`) puis remonter.
+* **Archives montées immuables** : ne jamais réécrire un `.cypak` pendant qu'il est monté (mmap ; les pages déjà
+  vérifiées ne sont pas re-hachées) ; publier une nouvelle archive (écriture atomique par le `PakWriter`) puis
+  remonter.
+* **Intégrité** : toute plage lue d'une `.cypak` est vérifiée (hachage par page, 4 Ko par défaut) ; un
+  `ChecksumMismatch` signale un support corrompu, à traiter comme une erreur d'installation.
 * **Formats gelés** : `.cypak` v1 et `# cypakyr-meta 1` (voir [PakFormatSpec.md](PakFormatSpec.md)).
 
 ## 3. Cyngine (runtime / éditeur)
@@ -87,7 +90,8 @@ if (editor) { auto w = std::shared_ptr<IFileWatcher>(createFileWatcher()); w->wa
   * un `CancelToken` par « génération de caméra » : `token.cancel()` sur cut / téléportation.
 * Les formats GPU déjà compressés (BCn/ASTC) doivent rester `StoredRaw` : lecture zéro-copie
   (`PakReader::mappedView`) et `ReadRange` direct. N'utilisez CyFold que pour les données qui compressent.
-* Mesure de référence (MSVC Release, archive mmap) : ~1,46 M lectures de tuiles 4 Ko/s sur un thread.
+* Les tuiles alignées sur 4096 octets ne touchent qu'une page de hachage : vérification sans amplification de
+  lecture (chaque page n'est hachée qu'une fois par montage).
 
 ## 5. Cyprisme (meshes / meshlets `.cyprisme`)
 
@@ -98,8 +102,8 @@ if (editor) { auto w = std::shared_ptr<IFileWatcher>(createFileWatcher()); w->wa
   `readRange` (ex. « page 17 » = `{pageTableOffset + 17 * pageSize, pageSize}`), priorité selon la distance écran.
 * Les clusters partagés entre meshes (LOD communs) peuvent être stockés une seule fois : la déduplication `.cypak`
   est automatique dès que deux fichiers/blobs sont identiques.
-* Hot-reload : `onAssetReloaded(uuid, status)` signale la nouvelle version ; reconstruire les BLAS/instances
-  dépendantes (`registry->dependentsOf(uuid)`).
+* Hot-reload : `onAssetReloaded(uuid, status)` signale la nouvelle version ; les meshes dépendants sont rechargés
+  en cascade, il reste à reconstruire côté GPU les BLAS/instances qui les référencent.
 
 ## 6. CyPhonyr (audio)
 
@@ -144,13 +148,11 @@ if (editor) { auto w = std::shared_ptr<IFileWatcher>(createFileWatcher()); w->wa
 | Sujet | État |
 | --- | --- |
 | Backend `fsevents` (macOS) | écrit, **non compilé ni exécuté ici** (pas de machine macOS) — à valider sur macOS |
-| Android | compile (NDK r27, arm64-v8a, API 26, `-Werror`) ; 5 suites vertes sur Meta Quest 3 (Android 14) ; `AndroidApkMount` à valider dans un APK réel (nécessite `AAssetManager`) |
-| `ReadRange` | non vérifiable par hash (vérification XXH64 sur lecture complète uniquement) |
-| Hot-reload des dépendants | notifiés, pas re-finalisés automatiquement |
-| Modification d'un `.meta` à chaud | non rechargée (relancer `scanMeta`) |
-| Débordement de buffer `ReadDirectoryChangesW` | événements perdus (pas de rescan automatique) |
-| Éviction LRU | balayage O(n) des slots lors d'un dépassement de budget (suffisant jusqu'à ~10⁵ assets) |
-| Écritures asynchrones | non fournies (lecture seule côté runtime, sauf `Vfs::write` synchrone en dev) |
+| Android | NDK r27, arm64-v8a, `-Werror` ; 5 suites + APK de test `AndroidApkMount` (vrai `AAssetManager`, `.cypak` lue en place dans l'APK) verts sur Meta Quest 3 (Android 14) |
+| Clang Linux (hors Android) | non testé : aucun Clang dans la distribution WSL (rien installé) ; Clang est couvert par `clang-cl` (Windows) et le NDK (Android) |
+| Hot-reload des dépendants | rechargés en cascade (`reloadDependents`, défaut ON) |
+| Débordement des watchers | événement `Overflow` ⇒ rescan par empreinte des sources (assets) ; les `.meta` ne sont pas rescannés sur overflow (relancer `scanMeta`) |
+| Écritures asynchrones | `AsyncIoQueue::writeFile` (écriture complète atomique, pas d'écriture partielle par plage) |
 
 ## 9. Contacts de code
 Interfaces publiques : `include/cypakyr/` · Exemples : `examples/` · Tests de référence par sujet : `tests/*Regression.cpp`.

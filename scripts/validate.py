@@ -39,10 +39,10 @@ def configure_build_test(name, config, extra, env, run_tests=True):
     return build_dir
 
 
-def install_and_consume(build_dir, env):
+def install_and_consume(build_dir, env, config):
     cmake = builder.find_tool("cmake")
     prefix = ROOT / "build" / "install"
-    run([cmake, "--install", build_dir, "--prefix", prefix], env)
+    run([cmake, "--install", build_dir, "--prefix", prefix, "--config", config], env)
     consumer = Path(tempfile.mkdtemp(prefix="cypakyr_consumer_"))
     (consumer / "CMakeLists.txt").write_text(
         "cmake_minimum_required(VERSION 3.24)\n"
@@ -67,7 +67,7 @@ def install_and_consume(build_dir, env):
         "}\n", encoding="utf-8")
     cbuild = consumer / "build"
     run([cmake, "-S", consumer, "-B", cbuild, "-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={builder.find_tool('ninja')}",
-         "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_PREFIX_PATH={prefix}"], env)
+         f"-DCMAKE_BUILD_TYPE={config}", f"-DCMAKE_PREFIX_PATH={prefix}"], env)
     run([cmake, "--build", cbuild], env)
     exe = cbuild / ("consumer.exe" if os.name == "nt" else "consumer")
     run([exe], env)
@@ -101,9 +101,9 @@ def main() -> int:
         release = configure_build_test("release", "Release", ["-DCYPAKYR_BUILD_MEASUREMENTS=ON"], env)
         configure_build_test("asan", "Debug", ["-DCYPAKYR_SANITIZE_ADDRESS=ON"], env)
         if not args.no_install:
-            install_and_consume(release, env)
+            install_and_consume(release, env, "Release")
     elif not args.no_install:
-        install_and_consume(debug, env)
+        install_and_consume(debug, env, "Debug")
     if args.wsl:
         run_wsl(env)
     print("[validate.py] ALL CHECKS PASSED")

@@ -222,8 +222,18 @@ void testForgedHeaders(TestContext& ctx) {
 void testForgedIndex(TestContext& ctx) {
     auto pre = [](ByteBuffer& p) { return static_cast<std::size_t>(loadU64(p.data() + 16)); };
     expectRejected(ctx, "record size", [&](ByteBuffer& p) { storeU32(p.data() + pre(p), 48); }, ErrorCode::Unsupported);
-    expectRejected(ctx, "preamble reserved", [&](ByteBuffer& p) { storeU64(p.data() + pre(p) + 24, 1); },
-                   ErrorCode::Unsupported);
+    expectRejected(ctx, "page size not a power of two", [&](ByteBuffer& p) { storeU32(p.data() + pre(p) + 24, 1000); },
+                   ErrorCode::Corrupt);
+    expectRejected(ctx, "page size too small", [&](ByteBuffer& p) { storeU32(p.data() + pre(p) + 24, 256); },
+                   ErrorCode::Corrupt);
+    expectRejected(ctx, "page hash count bomb", [&](ByteBuffer& p) { storeU32(p.data() + pre(p) + 28, 0xFFFFFFFFu); },
+                   ErrorCode::Corrupt);
+    expectRejected(ctx, "page hash count off by one", [&](ByteBuffer& p) {
+        storeU32(p.data() + pre(p) + 28, loadU32(p.data() + pre(p) + 28) + 1);
+    }, ErrorCode::Corrupt);
+    expectRejected(ctx, "page fields without flag", [&](ByteBuffer& p) {
+        storeU32(p.data() + 32, loadU32(p.data() + 32) & ~kHeaderFlagPageHashes);
+    }, ErrorCode::Corrupt);
     expectRejected(ctx, "block-count bomb", [&](ByteBuffer& p) { storeU32(p.data() + pre(p) + 8, 0xFFFFFFFFu); },
                    ErrorCode::Corrupt);
     expectRejected(ctx, "string-table bomb", [&](ByteBuffer& p) { storeU32(p.data() + pre(p) + 12, 0xFFFFFFF0u); },
@@ -477,9 +487,10 @@ void testCorruptionThroughStreaming(TestContext& ctx) {
     CHECK_EQ(whole.status.code(), ErrorCode::ChecksumMismatch);
     CHECK(whole.data.empty());
     CHECK_EQ(vfs->readAll("/dddd/small.txt").code(), ErrorCode::ChecksumMismatch);
-    // Ranges cannot be verified, but stay within bounds.
+    // Ranges are verified too (page-hash table), and stay within bounds.
     auto range = queue.readRangeAsync(VirtualPath::parse("/dddd/small.txt").value(), ByteRange{0, 5})->take();
-    CHECK(range.status.ok() && range.data.size() == 5u);
+    CHECK_EQ(range.status.code(), ErrorCode::ChecksumMismatch);
+    CHECK(range.data.empty());
     auto oob = queue.readRangeAsync(VirtualPath::parse("/dddd/small.txt").value(), ByteRange{~0ull - 2, 10})->take();
     CHECK_EQ(oob.status.code(), ErrorCode::InvalidArgument);
 }

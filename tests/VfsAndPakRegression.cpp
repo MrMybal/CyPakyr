@@ -354,6 +354,105 @@ void testPatchPaksAndOverlay(TestContext& ctx) {
     CHECK_EQ(diff.unchanged, 1u);
 }
 
+void testPageHashes(TestContext& ctx) {
+    const ByteBuffer tex = pattern(64 * 1024 + 100, 21);
+    const ByteBuffer other = pattern(9000, 22);
+    PakWriteOptions opts;
+    opts.compressors = makeTestRegistry();
+    opts.blockSize = 4096;
+    PakWriter w(opts);
+    CHECK(w.addFile("tex.cytex", tex).ok());
+    CHECK(w.addFile("other.bin", other).ok());
+    CHECK(w.addFile("rle.bin", runs(20000), RleTestCompressor::kId).ok());
+    ByteBuffer bytes;
+    CHECK(w.writeToMemory(bytes).ok());
+    PakOpenOptions ro;
+    ro.compressors = opts.compressors;
+    auto clean = PakReader::openMemory(bytes, ro).value();
+    CHECK(clean->hasPageHashes());
+    CHECK_EQ(clean->pageHashSize(), 4096u);
+    CHECK((clean->header().flags & pak::kHeaderFlagPageHashes) != 0);
+    CHECK(clean->verifyAll().ok());
+
+    // Flip one byte in the middle of tex.cytex: only ranges touching that page fail, readAll fails, others pass.
+    const auto texIdx = *clean->find("tex.cytex");
+    const std::uint64_t flipAt = clean->entry(texIdx).dataOffset + 5 * 4096 + 17;
+    ByteBuffer flipped = bytes;
+    flipped[static_cast<std::size_t>(flipAt)] ^= 0x40;
+    TempDir tmp("pages");
+    tmp.writeFile("flipped.cypak", std::string(flipped.begin(), flipped.end()));
+    for (bool mapped : {true, false}) {
+        PakOpenOptions o = ro;
+        o.memoryMap = mapped;
+        auto r = PakReader::open(tmp.path() / "flipped.cypak", o).value();
+        const auto idx = *r->find("tex.cytex");
+        ByteBuffer page(4096);
+        CHECK_EQ(r->readRange(idx, 0, page).value(), 4096u);                   // untouched page
+        CHECK_EQ(r->readRange(idx, 5 * 4096, page).code(), ErrorCode::ChecksumMismatch);
+        CHECK_EQ(r->readRange(idx, 5 * 4096 + 4000, page).code(), ErrorCode::ChecksumMismatch); // straddles it
+        CHECK_EQ(r->readRange(idx, 6 * 4096, page).value(), 4096u);
+        CHECK_EQ(r->readAll(idx).code(), ErrorCode::ChecksumMismatch);
+        CHECK(r->readAll(*r->find("other.bin")).value() == other);
+        CHECK(r->readAll(*r->find("rle.bin")).ok());
+        CHECK_EQ(r->verifyAll().code(), ErrorCode::ChecksumMismatch);
+        if (mapped) {
+            CHECK_EQ(r->mappedView(idx).code(), ErrorCode::ChecksumMismatch);
+        }
+        // Opt-out for callers that verify by other means.
+        PakOpenOptions lax = o;
+        lax.verifyPages = false;
+        auto r2 = PakReader::open(tmp.path() / "flipped.cypak", lax).value();
+        CHECK_EQ(r2->readRange(*r2->find("tex.cytex"), 5 * 4096, page).value(), 4096u);
+    }
+    // A flip in a compressed block is caught before the codec even sees it.
+    {
+        ByteBuffer f2 = bytes;
+        const auto& e = clean->entry(*clean->find("rle.bin"));
+        f2[static_cast<std::size_t>(e.dataOffset + 3)] ^= 0x01;
+        auto r = PakReader::openMemory(f2, ro).value();
+        ByteBuffer dst(100);
+        CHECK_EQ(r->readRange(*r->find("rle.bin"), 0, dst).code(), ErrorCode::ChecksumMismatch);
+    }
+    // Verified pages are cached: repeated reads stay correct.
+    ByteBuffer dst(4096);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_EQ(clean->readRange(texIdx, 8 * 4096, dst).value(), 4096u);
+    }
+    CHECK(std::memcmp(dst.data(), tex.data() + 8 * 4096, 4096) == 0);
+
+    // Without the table: smaller index, no flag, still fully readable (and v1 archives from 0.1.0 open as before).
+    PakWriteOptions noPages;
+    noPages.pageHashSize = 0;
+    PakWriter wn(noPages);
+    CHECK(wn.addFile("tex.cytex", tex).ok());
+    ByteBuffer nb;
+    CHECK(wn.writeToMemory(nb).ok());
+    auto rn = PakReader::openMemory(nb).value();
+    CHECK(!rn->hasPageHashes());
+    CHECK((rn->header().flags & pak::kHeaderFlagPageHashes) == 0);
+    CHECK(rn->readAll(0).value() == tex);
+    PakWriter wc;
+    CHECK(wc.addFile("tex.cytex", tex).ok());
+    ByteBuffer cb;
+    CHECK(wc.writeToMemory(cb).ok());
+    CHECK_EQ(cb.size(), nb.size() + ((rn->header().indexOffset + 4095) / 4096) * 8u);
+    for (std::uint32_t size : {1024u, 65536u}) {
+        PakWriteOptions o;
+        o.pageHashSize = size;
+        PakWriter wp(o);
+        CHECK(wp.addFile("tex.cytex", tex).ok());
+        ByteBuffer pb;
+        CHECK(wp.writeToMemory(pb).ok());
+        auto rp = PakReader::openMemory(pb).value();
+        CHECK(rp->pageHashSize() == size && rp->verifyAll().ok());
+    }
+    PakWriteOptions badPages;
+    badPages.pageHashSize = 3000;
+    PakWriter wb(badPages);
+    ByteBuffer ignored;
+    CHECK_EQ(wb.writeToMemory(ignored).code(), ErrorCode::InvalidArgument);
+}
+
 void testPackDirectoryFromDisk(TestContext& ctx) {
     TempDir tmp("pak_dir");
     tmp.writeFile("src/shaders/agx.spv", "spirv");
@@ -385,6 +484,7 @@ int main() {
     testReadRangeAndMmap(ctx);
     testBlockCompression(ctx);
     testPatchPaksAndOverlay(ctx);
+    testPageHashes(ctx);
     testPackDirectoryFromDisk(ctx);
     return ctx.summary("VfsAndPakRegression");
 }

@@ -18,7 +18,12 @@ token.cancel(); // la caméra a bougé
   file est en pause). **Chaque requête acceptée reçoit exactement un callback** (succès, erreur ou `Cancelled`) : pas
   de fuite, pas de complétion perdue — y compris à `shutdown()`/destruction.
 * **Backpressure** : au-delà de `maxPending` requêtes en attente, la soumission échoue avec `Busy`.
-* **Intégrité** : une lecture de fichier entier depuis une archive est vérifiée par XXH64 (`ChecksumMismatch`).
+* **Intégrité** : depuis une archive, chaque plage lue est vérifiée par la table de hachage par page, et une
+  lecture de fichier entier par le XXH64 du contenu (`ChecksumMismatch`).
+* **Écritures** : `writeFile` / `writeFileAsync` écrivent un fichier entier sur un worker, via le montage inscriptible
+  de plus haute priorité (écriture atomique fichier temporaire + rename pour `LocalDirMount`, noms temporaires
+  uniques entre écrivains concurrents). Annulables tant qu'elles n'ont pas commencé, jamais à moitié.
+  Sur un seul worker, l'ordre de soumission donne la cohérence lecture-après-écriture.
 * **Futures** : `readFileAsync` / `readRangeAsync` renvoient un `IoFuture` (`wait`, `waitFor`, `take`).
 * **Pause / reprise** : `pause()`, `resume()`, `startPaused` (ordonnancement déterministe en test).
 * **Télémétrie** (`telemetry()`) : soumis / terminés / échoués / annulés, octets lus, débit MB/s (temps worker
@@ -37,13 +42,15 @@ Une exception levée par un callback est absorbée (le worker survit).
 | `polling` | partout | instantanés périodiques (taille + date) — repli portable |
 | `MockFileWatcher` | tests | événements injectés, horloge avancée manuellement : 100 % déterministe |
 
-`createFileWatcher()` choisit le backend natif (repli `polling`). Les événements sont **débouncés** (100 ms par
+`createFileWatcher()` choisit le backend natif (repli `polling`). Quand l'OS perd des notifications (buffer
+`ReadDirectoryChangesW` saturé / `ERROR_NOTIFY_ENUM_DIR`, `IN_Q_OVERFLOW`, FSEvents `MustScanSubDirs`), le watcher
+émet un événement **`Overflow`** pour la racine concernée. Les événements sont **débouncés** (100 ms par
 défaut) par chemin et fusionnés : `Added+Modified = Added`, `Added+Removed = rien` (fichier temporaire),
 `Removed+Added = Modified` (sauvegarde atomique des éditeurs), `*+Removed = Removed`. `poll()` est non bloquant et
 renvoie les événements triés par chemin.
 
-> Les backends `inotify` (Linux/WSL) et `win32` sont testés ; `fsevents` est compilé uniquement sur macOS et n'a
-> pas pu être exécuté dans cet environnement (voir `Validation.md`).
+> Les backends `inotify` (Linux/WSL et Android/Quest 3) et `win32` sont testés ; `fsevents` est compilé uniquement
+> sur macOS et n'a pas pu être exécuté dans cet environnement (voir `Validation.md`).
 
 ## Hot-reload atomique (AssetManager)
 
@@ -61,5 +68,12 @@ renvoie les événements triés par chemin.
   l'erreur. Corriger le fichier relance le chargement d'un asset en état `Failed`.
 * Événements `Removed` ignorés (la dernière bonne version reste en mémoire).
 * Rafales coalescées : une relecture en vol + un nouvel événement ⇒ une seule relecture supplémentaire.
-* Les dépendants d'un asset rechargé ne sont pas re-finalisés automatiquement : ils sont notifiés via
-  `onAssetReloaded` et `AssetRegistry::dependentsOf(uuid)` indique qui reconstruire.
+* **Cascade** : après le rechargement réussi d'un asset, les assets résidents qui en dépendent sont rechargés à
+  leur tour (transitivement), et leur `finalizeOnMain` voit la nouvelle dépendance
+  (`AssetManagerConfig::reloadDependents`, activé par défaut).
+* **`.meta` à chaud** : un `<asset>.meta` modifié ou ajouté met à jour le registre (type, catégorie, dépendances,
+  propriétés) puis recharge l'asset s'il est résident ; les nouvelles dépendances sont chargées, les anciennes
+  libérées. Un `.meta` invalide (sauvegarde partielle) est ignoré ; un `.meta` qui créerait un cycle est refusé
+  (registre restauré, abonnés notifiés `DependencyCycle`) ; un changement de type est refusé (`TypeMismatch`).
+* **Débordement** : sur `Overflow`, l'AssetManager compare chaque asset résident à l'empreinte (taille + date) de
+  sa source prise juste avant sa lecture, et recharge ceux qui ont changé.

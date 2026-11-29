@@ -16,6 +16,7 @@ option(CYPAKYR_BUILD_CLI "Build the cypakyr_cli command-line tool" OFF)
 option(CYPAKYR_SANITIZE_ADDRESS "Enable AddressSanitizer (and UBSan where supported)" OFF)
 option(CYPAKYR_SANITIZE_THREAD "Enable ThreadSanitizer (GCC/Clang only)" OFF)
 option(CYPAKYR_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(CYPAKYR_BUILD_ANDROID_APK_TEST "Android only: build libcypakyr_apktest.so (on-device AndroidApkMount test)" OFF)
 # Optional bridges to sibling Cyngine libraries. CyPakyr never requires them.
 option(CYPAKYR_ENABLE_CYFOLD "Build CyPakyr::CyFoldBridge (IPakCompressor backed by CyFold)" OFF)
 option(CYPAKYR_ENABLE_CYKIVE "Build CyPakyr::CyKiveBridge (IMetaCodec backed by CyKive)" OFF)
@@ -35,6 +36,11 @@ function(cypakyr_apply_compiler_flags TARGET_NAME)
     )
     if(MSVC)
         target_compile_options(${TARGET_NAME} PRIVATE /W4 /permissive- /Zc:__cplusplus /utf-8 /EHsc)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            # clang-cl: same strictness as the GCC/Clang branch on top of /W4.
+            target_compile_options(${TARGET_NAME} PRIVATE
+                -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Wextra-semi -Wimplicit-fallthrough)
+        endif()
         if(CYPAKYR_WARNINGS_AS_ERRORS)
             target_compile_options(${TARGET_NAME} PRIVATE /WX)
         endif()
@@ -63,7 +69,9 @@ endfunction()
 function(cypakyr_library TARGET_NAME EXPORT_NAME)
     add_library(${TARGET_NAME} STATIC ${ARGN})
     add_library(CyPakyr::${EXPORT_NAME} ALIAS ${TARGET_NAME})
-    set_target_properties(${TARGET_NAME} PROPERTIES EXPORT_NAME ${EXPORT_NAME} OUTPUT_NAME ${TARGET_NAME})
+    # Debug libraries get a "d" suffix so that Debug and Release can be installed side by side in one prefix.
+    set_target_properties(${TARGET_NAME} PROPERTIES EXPORT_NAME ${EXPORT_NAME} OUTPUT_NAME ${TARGET_NAME}
+        DEBUG_POSTFIX d)
     target_include_directories(${TARGET_NAME} PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
@@ -222,6 +230,15 @@ if(CYPAKYR_BUILD_TESTS)
             COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:cypakyr_cli> -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cli_smoke
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/CliSmoke.cmake)
     endif()
+endif()
+
+if(CYPAKYR_BUILD_ANDROID_APK_TEST)
+    if(NOT ANDROID)
+        message(FATAL_ERROR "CYPAKYR_BUILD_ANDROID_APK_TEST requires the Android NDK toolchain")
+    endif()
+    add_library(cypakyr_apktest SHARED tests/android/ApkMountTest.cpp)
+    target_link_libraries(cypakyr_apktest PRIVATE CyPakyr::CyPakyr android log)
+    cypakyr_apply_compiler_flags(cypakyr_apktest)
 endif()
 
 # ---------------------------------------------------------------------------

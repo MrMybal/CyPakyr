@@ -93,6 +93,11 @@ private:
         const auto now = FileChangeDebouncer::Clock::now();
         for (size_t i = 0; i < count; ++i) {
             const FSEventStreamEventFlags f = flags[i];
+            if ((f & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped |
+                      kFSEventStreamEventFlagKernelDropped)) != 0) {
+                stream->owner->debouncer_.push(stream->dir, FileChangeKind::Overflow, now);
+                continue;
+            }
             if ((f & kFSEventStreamEventFlagItemIsDir) != 0) {
                 continue;
             }

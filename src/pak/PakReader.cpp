@@ -95,11 +95,23 @@ Status PakReader::load() {
 
     PakIndexPreamble pre;
     decodePreamble(index.data(), pre);
-    if (pre.entryRecordSize != kEntryRecordSize || pre.blockRecordSize != kBlockRecordSize || pre.reserved != 0) {
+    if (pre.entryRecordSize != kEntryRecordSize || pre.blockRecordSize != kBlockRecordSize) {
         return Status(ErrorCode::Unsupported, "unsupported index record layout");
     }
+    const bool withPages = (header_.flags & kHeaderFlagPageHashes) != 0;
+    if (withPages) {
+        if (!isPowerOfTwo(pre.pageSize) || pre.pageSize < kMinPageHashSize || pre.pageSize > kMaxPageHashSize) {
+            return corrupt("invalid page hash size");
+        }
+        if (pre.pageHashCount != pageHashCountFor(header_.indexOffset, pre.pageSize)) {
+            return corrupt("page hash count does not match the data region");
+        }
+    } else if (pre.pageSize != 0 || pre.pageHashCount != 0) {
+        return corrupt("page hash fields set without the page-hash flag");
+    }
     const std::uint64_t expectedIndex = minIndex + static_cast<std::uint64_t>(pre.blockCount) * kBlockRecordSize +
-                                        static_cast<std::uint64_t>(pre.stringTableSize);
+                                        static_cast<std::uint64_t>(pre.stringTableSize) +
+                                        static_cast<std::uint64_t>(pre.pageHashCount) * kPageHashRecordSize;
     if (expectedIndex != header_.indexSize) {
         return corrupt("index size does not match its sections");
     }
@@ -110,6 +122,18 @@ Status PakReader::load() {
     const std::size_t stringsAt = blocksAt + static_cast<std::size_t>(pre.blockCount) * kBlockRecordSize;
     strings_.assign(reinterpret_cast<const char*>(index.data() + stringsAt),
                     reinterpret_cast<const char*>(index.data() + stringsAt + pre.stringTableSize));
+    if (withPages) {
+        const std::size_t pagesAt = stringsAt + pre.stringTableSize;
+        pageSize_ = pre.pageSize;
+        pageHashes_.resize(pre.pageHashCount);
+        for (std::size_t i = 0; i < pageHashes_.size(); ++i) {
+            pageHashes_[i] = loadU64(index.data() + pagesAt + i * kPageHashRecordSize);
+        }
+        pageVerified_ = std::make_unique<std::atomic<std::uint8_t>[]>(pageHashes_.size());
+        for (std::size_t i = 0; i < pageHashes_.size(); ++i) {
+            pageVerified_[i].store(0, std::memory_order_relaxed);
+        }
+    }
 
     blocks_.resize(pre.blockCount);
     for (std::size_t i = 0; i < blocks_.size(); ++i) {
@@ -236,9 +260,42 @@ bool PakReader::isDirectory(std::string_view relDir) const noexcept {
     return i < entries_.size() && entries_[i].path.substr(0, prefix.size()) == prefix;
 }
 
+Status PakReader::verifyPages(std::uint64_t offset, std::uint64_t size, bool force) const {
+    if (pageHashes_.empty() || size == 0 || (!options_.verifyPages && !force)) {
+        return Status::success();
+    }
+    const std::uint64_t first = offset / pageSize_;
+    const std::uint64_t last = (offset + size - 1) / pageSize_;
+    if (last >= pageHashes_.size()) {
+        return corrupt("range outside the hashed data region");
+    }
+    ByteBuffer scratch;
+    for (std::uint64_t page = first; page <= last; ++page) {
+        if (!force && pageVerified_[page].load(std::memory_order_acquire) != 0) {
+            continue;
+        }
+        const std::uint64_t begin = std::max<std::uint64_t>(page * pageSize_, kHeaderSize);
+        const std::uint64_t end = std::min<std::uint64_t>((page + 1) * pageSize_, header_.indexOffset);
+        std::uint64_t h = 0;
+        if (const Byte* mapped = source_->mappedData()) {
+            h = xxh64(mapped + begin, static_cast<std::size_t>(end - begin));
+        } else {
+            scratch.resize(static_cast<std::size_t>(end - begin));
+            CYPAKYR_RETURN_IF_ERROR(readExact(*source_, begin, scratch));
+            h = xxh64(scratch);
+        }
+        if (h != pageHashes_[page]) {
+            return Status(ErrorCode::ChecksumMismatch, "page hash mismatch at offset " + std::to_string(begin));
+        }
+        pageVerified_[page].store(1, std::memory_order_release);
+    }
+    return Status::success();
+}
+
 Status PakReader::readBlock(const PakEntryInfo& e, std::uint32_t blockIndex, MutableByteSpan dst) const {
     const PakBlockRecord& blk = blocks_[e.firstBlock + blockIndex];
     const std::uint64_t at = e.dataOffset + blk.offset;
+    CYPAKYR_RETURN_IF_ERROR(verifyPages(at, blk.storedSize));
     ByteBuffer scratch;
     ByteSpan stored;
     if (const Byte* mapped = source_->mappedData()) {
@@ -282,6 +339,7 @@ Result<std::size_t> PakReader::readRange(std::size_t index, std::uint64_t offset
         return std::size_t{0};
     }
     if (!e.isBlockCompressed()) {
+        CYPAKYR_RETURN_IF_ERROR(verifyPages(e.dataOffset + offset, count));
         CYPAKYR_RETURN_IF_ERROR(readExact(*source_, e.dataOffset + offset, dst.first(count)));
         return count;
     }
@@ -342,10 +400,15 @@ Result<ByteSpan> PakReader::mappedView(std::size_t index) const {
     if (e.storedSize == 0) {
         return ByteSpan();
     }
+    CYPAKYR_RETURN_IF_ERROR(verifyPages(e.dataOffset, e.storedSize));
     return ByteSpan(mapped + e.dataOffset, static_cast<std::size_t>(e.storedSize));
 }
 
 Status PakReader::verifyAll() const {
+    if (!pageHashes_.empty()) {
+        // Every page, padding included, regardless of the verification cache.
+        CYPAKYR_RETURN_IF_ERROR(verifyPages(kHeaderSize, header_.indexOffset - kHeaderSize, true));
+    }
     for (std::size_t i = 0; i < entries_.size(); ++i) {
         const PakEntryInfo& e = entries_[i];
         if (e.isTombstone()) {

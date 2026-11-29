@@ -8,6 +8,7 @@
 #include <map>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace cypakyr {
 
@@ -28,12 +29,14 @@ constexpr std::uint32_t kEphemeralIndex = std::numeric_limits<std::uint32_t>::ma
 struct SlotInfo {
     std::shared_ptr<IAssetLoaderBase> loader;
     AssetRecord record;
-    std::vector<detail::AssetHandleBase> deps; ///< keeps dependencies resident while this asset is
+    std::vector<detail::AssetHandleBase> deps;         ///< keeps dependencies resident while this asset is
+    std::vector<detail::AssetHandleBase> previousDeps; ///< old dependencies kept alive during a reload
     std::uint64_t charged = 0;
     std::string chargedCategory;
     IoRequestId ioId = 0;
     bool reloadInFlight = false;
     bool reloadAgain = false;
+    std::optional<FileStat> sourceStamp; ///< stat of the source taken just before the read of the live version
 };
 
 struct Completion {
@@ -45,6 +48,7 @@ struct Completion {
     std::shared_ptr<const ByteBuffer> bytes;
     std::shared_ptr<IAssetLoaderBase> loader;
     std::shared_ptr<const AssetRecord> record;
+    std::optional<FileStat> stamp;
 };
 
 struct PendingUnload {
@@ -54,6 +58,11 @@ struct PendingUnload {
 };
 
 enum class Outcome { Finalized, Deferred, Dropped, Failed };
+
+bool sameStamp(const std::optional<FileStat>& a, const Result<FileStat>& b) {
+    return a.has_value() && b.ok() && a->size == b->size && a->modifiedTicks == b->modifiedTicks &&
+           a->isDirectory == b->isDirectory;
+}
 
 } // namespace
 
@@ -69,6 +78,7 @@ struct AssetManager::Impl {
     std::vector<SlotInfo> infos;
     std::vector<std::uint32_t> freeList;
     std::unordered_map<AssetUuid, std::uint32_t> byUuid;
+    std::map<std::string, std::unordered_set<std::uint32_t>, std::less<>> chargedByCategory;
     std::shared_ptr<std::atomic<std::uint64_t>> clock = std::make_shared<std::atomic<std::uint64_t>>(0);
     MemoryBudget budget;
     std::map<AssetSubscriptionId, AssetReloadCallback> subscribers;
@@ -77,8 +87,11 @@ struct AssetManager::Impl {
     std::size_t evictions = 0;
     std::size_t reloads = 0;
     std::size_t reloadFailures = 0;
+    std::size_t metaReloads = 0;
+    std::size_t rescans = 0;
     bool shuttingDown = false;
-    std::vector<PendingUnload> unloadQueue; // flushed outside the lock
+    std::vector<PendingUnload> unloadQueue;                     // flushed outside the lock
+    std::vector<std::pair<AssetUuid, Status>> notifyQueue;     // flushed outside the lock
 
     // Worker -> main thread hand-off.
     mutable std::mutex completionMutex;
@@ -126,11 +139,34 @@ struct AssetManager::Impl {
         return index;
     }
 
+    void chargeLocked(std::uint32_t index, std::uint64_t cost) {
+        releaseChargeLocked(index);
+        SlotInfo& info = infos[index];
+        info.charged = cost;
+        info.chargedCategory = info.record.category;
+        budget.charge(info.chargedCategory, cost);
+        chargedByCategory[info.chargedCategory].insert(index);
+    }
+
+    void releaseChargeLocked(std::uint32_t index) {
+        SlotInfo& info = infos[index];
+        if (info.charged == 0 && info.chargedCategory.empty()) {
+            return;
+        }
+        budget.release(info.chargedCategory, info.charged);
+        if (auto it = chargedByCategory.find(info.chargedCategory); it != chargedByCategory.end()) {
+            it->second.erase(index);
+        }
+        info.charged = 0;
+        info.chargedCategory.clear();
+    }
+
     void failLocked(std::uint32_t index, Status st) {
         auto& slot = slots[index];
         slot->setError(std::move(st));
         slot->state.store(AssetState::Failed, std::memory_order_release);
         infos[index].deps.clear();
+        infos[index].previousDeps.clear();
         infos[index].ioId = 0;
     }
 
@@ -140,10 +176,9 @@ struct AssetManager::Impl {
         if (auto data = slot->exchangeData(nullptr)) {
             unloadQueue.push_back(PendingUnload{info.loader, slot->uuid, std::move(data)});
         }
-        if (info.charged != 0) {
-            budget.release(info.chargedCategory, info.charged);
-        }
-        budget.recordEviction(info.record.category);
+        const std::string category = info.chargedCategory.empty() ? info.record.category : info.chargedCategory;
+        releaseChargeLocked(index);
+        budget.recordEviction(category);
         ++evictions;
         if (info.ioId != 0) {
             io->cancel(info.ioId);
@@ -165,27 +200,40 @@ struct AssetManager::Impl {
                (st == AssetState::Ready || st == AssetState::Failed) && !infos[index].reloadInFlight;
     }
 
+    /// Evicts unreferenced assets of `category`, least recently used first, until it fits its quota.
+    /// Only the category's charged slots are examined: O(m log m) for m resident assets of that category.
     void enforceBudgetLocked(const std::string& category) {
         if (budget.quota(category) == 0) {
             return;
         }
-        while (budget.overflow(category) > 0) {
-            std::uint32_t victim = kEphemeralIndex;
-            std::uint64_t oldest = std::numeric_limits<std::uint64_t>::max();
-            for (std::uint32_t i = 0; i < slots.size(); ++i) {
-                if (!slots[i] || infos[i].charged == 0 || infos[i].chargedCategory != category || !isEvictable(i)) {
-                    continue;
-                }
-                const std::uint64_t used = slots[i]->lastUse.load(std::memory_order_relaxed);
-                if (used < oldest) {
-                    oldest = used;
-                    victim = i;
+        for (;;) {
+            if (budget.overflow(category) == 0) {
+                return;
+            }
+            const auto it = chargedByCategory.find(category);
+            if (it == chargedByCategory.end()) {
+                return;
+            }
+            std::vector<std::pair<std::uint64_t, std::uint32_t>> candidates;
+            candidates.reserve(it->second.size());
+            for (const std::uint32_t index : it->second) {
+                if (isEvictable(index)) {
+                    candidates.emplace_back(slots[index]->lastUse.load(std::memory_order_relaxed), index);
                 }
             }
-            if (victim == kEphemeralIndex) {
+            if (candidates.empty()) {
                 return; // everything left is referenced: never evict what someone holds
             }
-            evictLocked(victim);
+            std::sort(candidates.begin(), candidates.end());
+            for (const auto& [lastUse, index] : candidates) {
+                (void)lastUse;
+                if (budget.overflow(category) == 0) {
+                    return;
+                }
+                if (isEvictable(index)) {
+                    evictLocked(index); // may release dependency handles => another pass can evict them
+                }
+            }
         }
     }
 
@@ -195,17 +243,25 @@ struct AssetManager::Impl {
         const std::uint32_t generation = slot->generation.load(std::memory_order_acquire);
         auto loader = info.loader;
         auto record = std::make_shared<const AssetRecord>(info.record);
+        // Stat *before* reading: if the file changes after this point, the stamp is older than the data and a
+        // later rescan reloads it (never the opposite).
+        std::optional<FileStat> stamp;
+        if (auto st = vfs->stat(record->path)) {
+            stamp = *st;
+        }
         {
             std::lock_guard lock(completionMutex);
             ++inflight;
         }
-        auto id = io->readFile(record->path, priority, [this, index, generation, reload, loader, record](IoResult& r) {
+        auto id = io->readFile(record->path, priority,
+                               [this, index, generation, reload, loader, record, stamp](IoResult& r) {
             Completion c;
             c.index = index;
             c.generation = generation;
             c.reload = reload;
             c.loader = loader;
             c.record = record;
+            c.stamp = stamp;
             c.status = r.status;
             if (r.status.ok()) {
                 c.bytes = std::make_shared<const ByteBuffer>(std::move(r.data));
@@ -236,34 +292,38 @@ struct AssetManager::Impl {
                 inflightCv.notify_all();
             }
             if (reload) {
-                info.reloadInFlight = false;
                 ++reloadFailures;
+                notifyQueue.emplace_back(slots[index]->uuid, id.status());
+                finishReloadLocked(index);
             } else {
                 failLocked(index, id.status());
             }
             return;
         }
-        info.ioId = *id;
+        infos[index].ioId = *id;
     }
 
-    void startLoadLocked(std::uint32_t index, IoPriority priority) {
-        auto& slot = slots[index];
-        SlotInfo& info = infos[index];
-        info.deps.clear();
-        slot->setError(Status::success());
-        slot->state.store(AssetState::Loading, std::memory_order_release);
-        auto order = registry->dependencyOrder(slot->uuid);
-        if (!order) {
-            failLocked(index, order.status());
-            return;
-        }
-        // Copy: acquireLocked may grow `infos` and invalidate `info`.
-        const std::vector<AssetUuid> deps = info.record.dependencies;
+    std::vector<detail::AssetHandleBase> acquireDepsLocked(const std::vector<AssetUuid>& deps, IoPriority priority) {
         std::vector<detail::AssetHandleBase> held;
         held.reserve(deps.size());
         for (const auto& dep : deps) {
             held.push_back(acquireLocked(dep, nullptr, priority, true));
         }
+        return held;
+    }
+
+    void startLoadLocked(std::uint32_t index, IoPriority priority) {
+        slots[index]->setError(Status::success());
+        slots[index]->state.store(AssetState::Loading, std::memory_order_release);
+        infos[index].deps.clear();
+        auto order = registry->dependencyOrder(slots[index]->uuid);
+        if (!order) {
+            failLocked(index, order.status());
+            return;
+        }
+        // Copy: acquireLocked may grow `infos` and invalidate references into it.
+        const std::vector<AssetUuid> deps = infos[index].record.dependencies;
+        auto held = acquireDepsLocked(deps, priority);
         infos[index].deps = std::move(held);
         submitReadLocked(index, priority, false);
     }
@@ -309,6 +369,31 @@ struct AssetManager::Impl {
         return handle;
     }
 
+    /// Re-reads the registry record of a resident asset (path, dependencies, category, properties).
+    Status refreshRecordLocked(std::uint32_t index) {
+        const AssetUuid uuid = slots[index]->uuid;
+        auto record = registry->find(uuid);
+        if (!record) {
+            return Status(ErrorCode::NotFound, "asset no longer registered");
+        }
+        const auto loaderIt = loaders.find(record->type);
+        if (loaderIt == loaders.end() || loaderIt->second->typeKey() != slots[index]->typeKey) {
+            return Status(ErrorCode::TypeMismatch, "asset type changed to '" + record->type + "'");
+        }
+        auto order = registry->dependencyOrder(uuid);
+        if (!order) {
+            return order.status();
+        }
+        if (record->dependencies != infos[index].record.dependencies) {
+            auto held = acquireDepsLocked(record->dependencies, IoPriority::High); // may grow `infos`
+            infos[index].previousDeps = std::move(infos[index].deps);
+            infos[index].deps = std::move(held);
+        }
+        infos[index].loader = loaderIt->second;
+        infos[index].record = std::move(*record);
+        return Status::success();
+    }
+
     void restartLocked(std::uint32_t index, IoPriority priority) {
         auto record = registry->find(slots[index]->uuid);
         if (!record) {
@@ -326,23 +411,73 @@ struct AssetManager::Impl {
     }
 
     void requestReloadLocked(std::uint32_t index) {
-        auto& slot = slots[index];
-        SlotInfo& info = infos[index];
-        switch (slot->state.load(std::memory_order_acquire)) {
-        case AssetState::Ready:
-            if (info.reloadInFlight) {
-                info.reloadAgain = true;
+        switch (slots[index]->state.load(std::memory_order_acquire)) {
+        case AssetState::Ready: {
+            if (infos[index].reloadInFlight) {
+                infos[index].reloadAgain = true;
                 return;
             }
-            if (auto record = registry->find(slot->uuid)) {
-                info.record.path = record->path; // follow renames
+            Status st = refreshRecordLocked(index);
+            if (!st.ok()) {
+                ++reloadFailures;
+                notifyQueue.emplace_back(slots[index]->uuid, std::move(st));
+                return;
             }
-            info.reloadInFlight = true;
-            info.reloadAgain = false;
+            infos[index].reloadInFlight = true;
+            infos[index].reloadAgain = false;
             submitReadLocked(index, IoPriority::High, true);
             return;
+        }
         case AssetState::Failed: restartLocked(index, IoPriority::High); return; // a fixed file recovers the asset
         default: return;                                                          // Loading: will read fresh data
+        }
+    }
+
+    void finishReloadLocked(std::uint32_t index) {
+        SlotInfo& info = infos[index];
+        info.reloadInFlight = false;
+        info.previousDeps.clear();
+        if (info.reloadAgain) {
+            info.reloadAgain = false;
+            requestReloadLocked(index);
+        }
+    }
+
+    /// Reloads every Ready asset that directly depends on `uuid` (their own reload cascades further).
+    void reloadDependentsLocked(const AssetUuid& uuid, std::uint32_t self) {
+        std::vector<std::uint32_t> dependents;
+        for (const auto& [id, index] : byUuid) {
+            (void)id;
+            if (index == self || slots[index]->state.load(std::memory_order_acquire) != AssetState::Ready) {
+                continue;
+            }
+            for (const auto& dep : infos[index].deps) {
+                if (dep.uuid() == uuid) {
+                    dependents.push_back(index);
+                    break;
+                }
+            }
+        }
+        for (const std::uint32_t index : dependents) {
+            requestReloadLocked(index);
+        }
+    }
+
+    /// Watcher overflow: events were lost, so compare every resident asset with its source stamp.
+    void rescanLocked() {
+        ++rescans;
+        std::vector<std::uint32_t> stale;
+        for (const auto& [id, index] : byUuid) {
+            (void)id;
+            if (slots[index]->state.load(std::memory_order_acquire) != AssetState::Ready || infos[index].reloadInFlight) {
+                continue;
+            }
+            if (!sameStamp(infos[index].sourceStamp, vfs->stat(infos[index].record.path))) {
+                stale.push_back(index);
+            }
+        }
+        for (const std::uint32_t index : stale) {
+            requestReloadLocked(index);
         }
     }
 
@@ -359,26 +494,24 @@ struct AssetManager::Impl {
         }
     }
 
-    void notify(const AssetUuid& uuid, const Status& st) {
+    void flushNotifications() {
+        std::vector<std::pair<AssetUuid, Status>> pending;
         std::vector<AssetReloadCallback> callbacks;
         {
             std::lock_guard lock(mutex);
+            pending.swap(notifyQueue);
+            if (pending.empty()) {
+                return;
+            }
             for (const auto& [id, cb] : subscribers) {
                 (void)id;
                 callbacks.push_back(cb);
             }
         }
-        for (auto& cb : callbacks) {
-            cb(uuid, st);
-        }
-    }
-
-    void finishReloadLocked(std::uint32_t index) {
-        SlotInfo& info = infos[index];
-        info.reloadInFlight = false;
-        if (info.reloadAgain) {
-            info.reloadAgain = false;
-            requestReloadLocked(index);
+        for (const auto& [uuid, st] : pending) {
+            for (auto& cb : callbacks) {
+                cb(uuid, st);
+            }
         }
     }
 
@@ -397,26 +530,12 @@ struct AssetManager::Impl {
                 return Outcome::Dropped;
             }
             info.ioId = 0;
-            if (!c.status.ok()) {
-                if (c.reload) {
-                    ++reloadFailures;
-                    finishReloadLocked(c.index);
-                } else {
-                    failLocked(c.index, c.status);
-                }
-            } else {
+            if (c.status.ok()) {
                 for (const auto& dep : info.deps) {
                     const AssetState ds = dep.state();
                     if (ds == AssetState::Failed) {
-                        const Status depError = dep.error();
                         c.status = Status(ErrorCode::DependencyFailed,
-                                          "dependency " + dep.uuid().toString() + " failed: " + depError.toString());
-                        if (c.reload) {
-                            ++reloadFailures;
-                            finishReloadLocked(c.index);
-                        } else {
-                            failLocked(c.index, c.status);
-                        }
+                                          "dependency " + dep.uuid().toString() + " failed: " + dep.error().toString());
                         break;
                     }
                     if (ds != AssetState::Ready) {
@@ -424,11 +543,18 @@ struct AssetManager::Impl {
                     }
                 }
             }
+            if (!c.status.ok()) {
+                if (c.reload) {
+                    ++reloadFailures;
+                    notifyQueue.emplace_back(uuid, c.status);
+                    finishReloadLocked(c.index);
+                } else {
+                    failLocked(c.index, c.status);
+                }
+            }
         }
         if (!c.status.ok()) {
-            if (c.reload) {
-                notify(uuid, c.status);
-            }
+            flushNotifications();
             return Outcome::Failed;
         }
 
@@ -454,18 +580,17 @@ struct AssetManager::Impl {
             st = Status(ErrorCode::Internal, "finalize threw");
         }
 
-        bool reloaded = false;
         {
             std::lock_guard lock(mutex);
             if (slots[c.index]->generation.load(std::memory_order_acquire) != c.generation) {
                 return Outcome::Dropped;
             }
             auto slot = slots[c.index];
-            SlotInfo& info = infos[c.index];
             if (!st.ok()) {
                 c.status = st;
                 if (c.reload) {
                     ++reloadFailures;
+                    notifyQueue.emplace_back(uuid, st);
                     finishReloadLocked(c.index);
                 } else {
                     failLocked(c.index, st);
@@ -474,45 +599,80 @@ struct AssetManager::Impl {
                 const std::uint64_t cost = c.loader->memoryCostErased(c.decoded.get(), c.bytes->size());
                 auto old = slot->exchangeData(c.decoded);
                 if (old) {
-                    unloadQueue.push_back(PendingUnload{info.loader, uuid, std::move(old)});
+                    unloadQueue.push_back(PendingUnload{infos[c.index].loader, uuid, std::move(old)});
                 }
-                if (info.charged != 0) {
-                    budget.release(info.chargedCategory, info.charged);
-                }
-                info.charged = cost;
-                info.chargedCategory = info.record.category;
-                budget.charge(info.chargedCategory, cost);
+                chargeLocked(c.index, cost);
+                infos[c.index].sourceStamp = c.stamp;
                 slot->setError(Status::success());
                 slot->state.store(AssetState::Ready, std::memory_order_release);
                 slot->touch();
                 if (c.reload) {
                     slot->version.fetch_add(1, std::memory_order_acq_rel);
                     ++reloads;
-                    reloaded = true;
+                    notifyQueue.emplace_back(uuid, Status::success());
                     finishReloadLocked(c.index);
+                    if (config.reloadDependents) {
+                        reloadDependentsLocked(uuid, c.index);
+                    }
                 }
-                const std::string category = info.chargedCategory;
+                const std::string category = infos[c.index].chargedCategory;
                 enforceBudgetLocked(category);
                 if (config.hardBudgets && budget.overflow(category) > 0 &&
                     slot->generation.load(std::memory_order_acquire) == c.generation) {
                     // Even after evicting every unreferenced asset the category does not fit.
-                    SlotInfo& again = infos[c.index];
                     if (auto data = slot->exchangeData(nullptr)) {
-                        unloadQueue.push_back(PendingUnload{again.loader, uuid, std::move(data)});
+                        unloadQueue.push_back(PendingUnload{infos[c.index].loader, uuid, std::move(data)});
                     }
-                    budget.release(again.chargedCategory, again.charged);
-                    again.charged = 0;
+                    releaseChargeLocked(c.index);
                     c.status = Status(ErrorCode::OutOfBudget, "category '" + category + "' is over budget");
+                    if (c.reload && !notifyQueue.empty() && notifyQueue.back().first == uuid) {
+                        notifyQueue.back().second = c.status;
+                    }
                     failLocked(c.index, c.status);
-                    reloaded = false;
                 }
             }
         }
         flushUnloads();
-        if (c.reload) {
-            notify(uuid, reloaded ? Status::success() : c.status);
-        }
+        flushNotifications();
         return c.status.ok() ? Outcome::Finalized : Outcome::Failed;
+    }
+
+    /// A "<asset>.meta" changed on disk: update the registry, then reload the asset if it is resident.
+    void handleMetaChange(const VirtualPath& metaPath) {
+        const IMetaCodec& codec = *config.metaCodec;
+        auto bytes = vfs->readAll(metaPath);
+        if (!bytes) {
+            return;
+        }
+        auto meta = codec.decode(*bytes);
+        if (!meta) {
+            return; // half-written or invalid .meta: keep the current record until a valid save arrives
+        }
+        const std::string& p = metaPath.str();
+        auto assetPath = VirtualPath::parse(std::string_view(p).substr(0, p.size() - 5));
+        if (!assetPath) {
+            return;
+        }
+        const auto previous = registry->find(meta->uuid);
+        if (!registry->addOrReplace(AssetRecord::fromMeta(*meta, std::move(assetPath).value())).ok()) {
+            return;
+        }
+        if (auto order = registry->dependencyOrder(meta->uuid); !order) {
+            // The new dependencies would create a cycle (or dangle): restore the previous record.
+            if (previous) {
+                (void)registry->addOrReplace(*previous);
+            } else {
+                registry->remove(meta->uuid);
+            }
+            std::lock_guard lock(mutex);
+            notifyQueue.emplace_back(meta->uuid, order.status());
+            return;
+        }
+        std::lock_guard lock(mutex);
+        ++metaReloads;
+        if (const auto it = byUuid.find(meta->uuid); it != byUuid.end()) {
+            requestReloadLocked(it->second);
+        }
     }
 
     void pumpHotReload() {
@@ -526,11 +686,20 @@ struct AssetManager::Impl {
         }
         std::vector<FileChangeEvent> events;
         w->poll(events);
+        bool overflow = false;
         for (const auto& e : events) {
+            if (e.kind == FileChangeKind::Overflow) {
+                overflow = true;
+                continue;
+            }
             if (e.kind == FileChangeKind::Removed) {
                 continue; // keep the last good version alive
             }
             for (const auto& vp : vfs->virtualPathsFromNative(e.path)) {
+                if (vp.extension() == ".meta") {
+                    handleMetaChange(vp);
+                    continue;
+                }
                 const auto uuid = registry->findByPath(vp);
                 if (!uuid) {
                     continue;
@@ -542,6 +711,11 @@ struct AssetManager::Impl {
                 }
             }
         }
+        if (overflow) {
+            std::lock_guard lock(mutex);
+            rescanLocked();
+        }
+        flushNotifications();
     }
 };
 
@@ -553,7 +727,10 @@ AssetManager::AssetManager(std::shared_ptr<Vfs> vfs, std::shared_ptr<AsyncIoQueu
     impl_->vfs = std::move(vfs);
     impl_->io = std::move(io);
     impl_->registry = registry ? std::move(registry) : std::make_shared<AssetRegistry>();
-    impl_->config = config;
+    impl_->config = std::move(config);
+    if (!impl_->config.metaCodec) {
+        impl_->config.metaCodec = std::make_shared<TextMetaCodec>();
+    }
 }
 
 AssetManager::~AssetManager() {
@@ -583,9 +760,11 @@ AssetManager::~AssetManager() {
                 impl_->unloadQueue.push_back(PendingUnload{impl_->infos[i].loader, slot->uuid, std::move(data)});
             }
             impl_->infos[i].deps.clear();
+            impl_->infos[i].previousDeps.clear();
             slot->state.store(AssetState::Unloaded, std::memory_order_release);
             slot->generation.fetch_add(1, std::memory_order_acq_rel); // outstanding handles become invalid
         }
+        impl_->notifyQueue.clear();
     }
     impl_->flushUnloads();
 }
@@ -660,6 +839,7 @@ std::size_t AssetManager::pollCompleted(std::chrono::microseconds budget) {
         }
     }
     impl_->backlog = std::move(work);
+    impl_->flushNotifications();
     return finalized;
 }
 
@@ -676,12 +856,15 @@ AssetState AssetManager::state(const AssetUuid& uuid) const {
 }
 
 Status AssetManager::requestReload(const AssetUuid& uuid) {
-    std::lock_guard lock(impl_->mutex);
-    const auto it = impl_->byUuid.find(uuid);
-    if (it == impl_->byUuid.end()) {
-        return Status(ErrorCode::NotFound, "asset not loaded");
+    {
+        std::lock_guard lock(impl_->mutex);
+        const auto it = impl_->byUuid.find(uuid);
+        if (it == impl_->byUuid.end()) {
+            return Status(ErrorCode::NotFound, "asset not loaded");
+        }
+        impl_->requestReloadLocked(it->second);
     }
-    impl_->requestReloadLocked(it->second);
+    impl_->flushNotifications();
     return Status::success();
 }
 
@@ -723,8 +906,13 @@ std::size_t AssetManager::collectGarbage() {
         bool changed = true;
         while (changed) { // releasing dependents may make their dependencies collectable
             changed = false;
-            for (const auto& [uuid, index] : std::unordered_map<AssetUuid, std::uint32_t>(impl_->byUuid)) {
+            std::vector<std::uint32_t> indices;
+            indices.reserve(impl_->byUuid.size());
+            for (const auto& [uuid, index] : impl_->byUuid) {
                 (void)uuid;
+                indices.push_back(index);
+            }
+            for (const std::uint32_t index : indices) {
                 if (impl_->isEvictable(index)) {
                     impl_->evictLocked(index);
                     ++count;
@@ -752,6 +940,8 @@ AssetManagerStats AssetManager::stats() const {
     s.evictions = impl_->evictions;
     s.reloads = impl_->reloads;
     s.reloadFailures = impl_->reloadFailures;
+    s.metaReloads = impl_->metaReloads;
+    s.rescans = impl_->rescans;
     s.bytesUsed = impl_->budget.totalUsed();
     return s;
 }

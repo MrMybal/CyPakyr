@@ -1,5 +1,18 @@
 # CyPakyr — Version history
 
+## Unreleased (after 0.1.0)
+
+* `.cypak`: optional page-hash table (header flag bit 1, preamble fields 24–31, default 4 KiB pages): every
+  ReadRange / block / zero-copy view is verified; v1-compatible (same magic, older archives still open).
+* `AsyncIoQueue::writeFile` / `writeFileAsync` (atomic whole-file writes on workers), `bytesWritten` telemetry.
+* `FileWatcher`: `FileChangeKind::Overflow` (win32 buffer overflow / `ERROR_NOTIFY_ENUM_DIR`, inotify
+  `IN_Q_OVERFLOW`, FSEvents dropped events).
+* `AssetManager`: hot-reload cascade to dependents (`reloadDependents`), `.meta` hot-reload (registry update, new
+  dependencies, cycle rejection), stamp-based rescan on watcher overflow, per-category LRU eviction index.
+* XXH64 ~5x faster (memcpy loads). Unique temporary names in `LocalDirMount::write`.
+* clang-cl strict warnings; on-device `AndroidApkMount` APK test (`scripts/android_apk_test.py`).
+* Debug libraries carry a `d` suffix (`cypakyr_vfsd.lib`…): Debug and Release install side by side in one prefix.
+
 ## 0.1.0 — 2026-11-29
 
 First complete implementation of the execution plan (milestones 0 → 4).

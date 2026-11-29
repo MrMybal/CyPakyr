@@ -290,6 +290,77 @@ void testStressMixed(TestContext& ctx) {
     CHECK(t.cancelled >= 1u);
 }
 
+void testAsyncWrites(TestContext& ctx) {
+    TempDir tmp("async_write");
+    auto vfs = std::make_shared<Vfs>();
+    auto base = std::make_shared<MemoryMount>(false);
+    CHECK(base->addFile("save/slot0.sav", "old").ok());
+    CHECK(vfs->mount("/", base, MountPriorities::Base).ok());
+    CHECK(vfs->mount("/", LocalDirMount::create(tmp.path(), LocalDirMount::Options{true, false}).value(),
+                     MountPriorities::DevLocal).ok());
+    AsyncIoQueueConfig cfg;
+    cfg.workerCount = 4;
+    AsyncIoQueue queue(vfs, cfg);
+
+    auto w = queue.writeFileAsync(vp("/save/slot0.sav"), toBytes("new save"), IoPriority::High)->take();
+    CHECK(w.status.ok());
+    CHECK_EQ(w.range.size, 8u);
+    CHECK(w.data.empty());
+    CHECK_EQ(toString(vfs->readAll("/save/slot0.sav").value()), std::string("new save")); // dev mount shadows base
+    CHECK(std::filesystem::exists(tmp.path() / "save" / "slot0.sav"));
+
+    // Many concurrent writes, including to the same file (atomic replace: one complete version wins).
+    std::atomic<int> ok{0};
+    for (int i = 0; i < 200; ++i) {
+        const std::string name = "/bulk/f" + std::to_string(i % 50) + ".bin";
+        CHECK(queue.writeFile(vp(name), pattern(1000 + static_cast<std::size_t>(i % 50), static_cast<std::uint32_t>(i % 50)),
+                              static_cast<IoPriority>(i % 4), [&](IoResult& r) {
+                                  if (r.status.ok()) {
+                                      ok.fetch_add(1);
+                                  }
+                              }).ok());
+    }
+    queue.waitIdle();
+    CHECK_EQ(ok.load(), 200);
+    bool allIntact = true;
+    for (int i = 0; i < 50; ++i) {
+        auto data = vfs->readAll("/bulk/f" + std::to_string(i) + ".bin");
+        allIntact = allIntact && data && *data == pattern(1000 + static_cast<std::size_t>(i), static_cast<std::uint32_t>(i));
+    }
+    CHECK(allIntact);
+    std::size_t leftovers = 0;
+    for (const auto& e : std::filesystem::directory_iterator(tmp.path() / "bulk")) {
+        leftovers += e.path().filename().string().find("cypakyr-tmp") != std::string::npos ? 1u : 0u;
+    }
+    CHECK_EQ(leftovers, 0u);
+    CHECK_EQ(vfs->list("/bulk")->size(), 50u);
+
+    // Read-after-write ordering on one worker, cancellation before start, errors.
+    {
+        AsyncIoQueueConfig one;
+        one.workerCount = 1;
+        one.startPaused = true;
+        AsyncIoQueue serial(vfs, one);
+        auto token = CancelToken::create();
+        auto cancelled = serial.writeFileAsync(vp("/save/never.sav"), toBytes("x"), IoPriority::Normal, token);
+        token.cancel();
+        auto write = serial.writeFileAsync(vp("/save/order.sav"), toBytes("written first"), IoPriority::Critical);
+        auto read = serial.readFileAsync(vp("/save/order.sav"), IoPriority::Normal);
+        serial.resume();
+        CHECK(write->take().status.ok());
+        auto r = read->take();
+        CHECK(r.status.ok() && toString(r.data) == "written first");
+        CHECK_EQ(cancelled->take().status.code(), ErrorCode::Cancelled);
+        CHECK(!vfs->exists("/save/never.sav"));
+    }
+    auto ro = std::make_shared<Vfs>();
+    CHECK(ro->mount("/", base, 0).ok());
+    AsyncIoQueue roQueue(ro);
+    CHECK_EQ(roQueue.writeFileAsync(vp("/x.bin"), toBytes("x"))->take().status.code(), ErrorCode::Unsupported);
+    const auto t = queue.telemetry();
+    CHECK(t.bytesWritten >= 8u + 200u * 1000u);
+}
+
 void testDebouncerAndMock(TestContext& ctx) {
     MockFileWatcher w(100ms);
     CHECK_EQ(w.backendName(), std::string_view("mock"));
@@ -322,6 +393,17 @@ void testDebouncerAndMock(TestContext& ctx) {
           ev[1].path == std::filesystem::path("/p/new.png") && ev[1].kind == FileChangeKind::Added &&
           ev[2].path == std::filesystem::path("/p/saved.txt") && ev[2].kind == FileChangeKind::Modified);
     CHECK_EQ(std::string(toString(FileChangeKind::Added)), std::string("Added"));
+
+    // Overflow: one event per root and burst, independent from per-file events.
+    ev.clear();
+    w.inject("/p", FileChangeKind::Overflow);
+    w.inject("/p", FileChangeKind::Overflow);
+    w.inject("/p/x.txt", FileChangeKind::Modified);
+    w.advance(100ms);
+    CHECK_EQ(w.poll(ev), 2u);
+    CHECK(ev.size() == 2u && ev[0].path == std::filesystem::path("/p") && ev[0].kind == FileChangeKind::Overflow &&
+          ev[1].kind == FileChangeKind::Modified);
+    CHECK_EQ(std::string(toString(FileChangeKind::Overflow)), std::string("Overflow"));
     w.unwatchAll();
     CHECK(w.watchedDirectories().empty());
 }
@@ -383,6 +465,7 @@ int main() {
     testConcurrentRanges(ctx);
     testErrorsBackpressureAndShutdown(ctx);
     testStressMixed(ctx);
+    testAsyncWrites(ctx);
     testDebouncerAndMock(ctx);
     testRealWatcher(ctx, createFileWatcher(FileWatcherConfig{50ms, 100ms}));
     testRealWatcher(ctx, createPollingFileWatcher(FileWatcherConfig{50ms, 100ms}));

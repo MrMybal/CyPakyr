@@ -17,6 +17,7 @@ struct IoTelemetrySnapshot {
     std::uint64_t failed = 0;
     std::uint64_t cancelled = 0;
     std::uint64_t bytesRead = 0;
+    std::uint64_t bytesWritten = 0;
     std::size_t pending = 0;
     std::size_t inFlight = 0;
     std::array<std::uint64_t, kIoPriorityCount> completedByPriority{};
@@ -36,8 +37,8 @@ public:
     IoTelemetry();
 
     void onSubmitted() noexcept;
-    void onFinished(IoPriority priority, bool ok, bool cancelled, std::uint64_t bytes, double latencyMs,
-                    double busySeconds) noexcept;
+    void onFinished(IoPriority priority, bool ok, bool cancelled, std::uint64_t bytesRead,
+                    std::uint64_t bytesWritten, double latencyMs, double busySeconds) noexcept;
     [[nodiscard]] IoTelemetrySnapshot snapshot(std::size_t pending, std::size_t inFlight) const;
     void reset();
 

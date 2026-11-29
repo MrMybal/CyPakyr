@@ -65,6 +65,8 @@ Un même UUID n'est chargé qu'une fois (dé-duplication des requêtes). `loadBl
 ## Budgets mémoire et éviction LRU sûre
 * `setBudget(category, bytes)` ; `budgetStats()` (utilisé, pic, nombre d'assets, évictions).
 * Seuls les assets **Ready avec `refCount == 0`** sont évictables, du moins récemment utilisé au plus récent.
+  Seuls les slots de la catégorie en dépassement sont examinés (index par catégorie, tri LRU unique par passe :
+  O(m log m) pour m assets résidents de la catégorie).
 * Un asset chargé détient des handles sur ses dépendances : une dépendance n'est jamais évincée tant qu'un
   dépendant résident l'utilise ; libérer le dépendant rend la chaîne évictable (`collectGarbage()`).
 * Budget souple (défaut) : si tout est référencé, le dépassement est toléré et visible dans les stats.

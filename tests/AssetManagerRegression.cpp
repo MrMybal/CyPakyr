@@ -537,6 +537,142 @@ void testHotReload(TestContext& ctx) {
     f.manager->disableHotReload();
 }
 
+void testReloadCascadeAndRescan(TestContext& ctx) {
+    Fixture f;
+    auto watcher = std::make_shared<MockFileWatcher>(100ms);
+    f.manager->enableHotReload(watcher);
+    const auto albedo = f.add("albedo.tex", "albedo-v1");
+    const auto normal = f.add("normal.tex", "normal-v1");
+    const auto mat = f.add("hull.mat", "MAT", {albedo, normal});
+    const auto prefab = f.add("ship.prefab", "PREFAB", {mat});
+    std::vector<AssetUuid> reloaded;
+    f.manager->onAssetReloaded([&](const AssetUuid& id, const Status& st) {
+        if (st.ok()) {
+            reloaded.push_back(id);
+        }
+    });
+    auto prefabH = f.manager->loadBlocking<TextAsset>(prefab).value();
+    auto matH = f.manager->find<TextAsset>(mat);
+    auto albedoH = f.manager->find<TextAsset>(albedo);
+    CHECK(matH.get()->dependencyTexts.size() == 2u && matH.get()->dependencyTexts[0] == "albedo-v1");
+
+    // Reloading a texture rebuilds the material, then the prefab (transitive cascade).
+    CHECK(f.mem->addFile("albedo.tex", "albedo-v2").ok());
+    CHECK(f.manager->requestReload(albedo).ok());
+    f.pumpUntilIdle();
+    CHECK_EQ(albedoH.version(), 1u);
+    CHECK_EQ(matH.version(), 1u);
+    CHECK_EQ(prefabH.version(), 1u);
+    CHECK(matH.get()->dependencyTexts[0] == "albedo-v2");
+    CHECK(reloaded.size() == 3u && reloaded[0] == albedo && reloaded[1] == mat && reloaded[2] == prefab);
+    CHECK_EQ(f.manager->find<TextAsset>(normal).version(), 0u); // siblings untouched
+
+    // Watcher overflow: nothing tells which file changed, the rescan compares source stamps.
+    reloaded.clear();
+    CHECK(f.mem->addFile("normal.tex", "normal-v2").ok());
+    watcher->inject("/anything", FileChangeKind::Overflow);
+    watcher->advance(100ms);
+    f.pumpUntilIdle();
+    CHECK_EQ(f.manager->stats().rescans, 1u);
+    CHECK_EQ(f.manager->find<TextAsset>(normal).version(), 1u);
+    CHECK_EQ(albedoH.version(), 1u); // unchanged source => not reloaded by the rescan
+    CHECK(matH.get()->dependencyTexts[1] == "normal-v2");
+    CHECK_EQ(prefabH.version(), 2u);
+
+    // Cascade can be disabled.
+    AssetManagerConfig cfg;
+    cfg.reloadDependents = false;
+    Fixture g(cfg);
+    const auto t1 = g.add("t.tex", "T1");
+    const auto m1 = g.add("m.mat", "M", {t1});
+    auto m1H = g.manager->loadBlocking<TextAsset>(m1).value();
+    CHECK(g.mem->addFile("t.tex", "T2").ok());
+    CHECK(g.manager->requestReload(t1).ok());
+    g.pumpUntilIdle();
+    CHECK_EQ(g.manager->find<TextAsset>(t1).version(), 1u);
+    CHECK_EQ(m1H.version(), 0u);
+}
+
+void testMetaHotReload(TestContext& ctx) {
+    TempDir tmp("meta_reload");
+    TextMetaCodec codec;
+    auto writeMeta = [&](const std::string& rel, const AssetMeta& m) {
+        tmp.writeFile(rel, toString(codec.encode(m).value()));
+    };
+    const AssetUuid texA = AssetUuid::generateV4();
+    const AssetUuid texB = AssetUuid::generateV4();
+    const AssetUuid mat = AssetUuid::generateV4();
+    tmp.writeFile("a.tex", "A");
+    tmp.writeFile("b.tex", "B");
+    tmp.writeFile("hull.mat", "HULL");
+    writeMeta("a.tex.meta", AssetMeta{texA, "text", "textures", {}, {}});
+    writeMeta("b.tex.meta", AssetMeta{texB, "text", "textures", {}, {}});
+    writeMeta("hull.mat.meta", AssetMeta{mat, "text", "materials", {texA}, {{"shader", "pbr"}}});
+
+    Fixture f;
+    CHECK(f.vfs->mount("/game", LocalDirMount::create(tmp.path()).value(), MountPriorities::DevLocal, "dev").ok());
+    const auto report = f.registry->scanMeta(*f.vfs, VirtualPath::parse("/game").value(), codec);
+    CHECK_EQ(report.registered, 3u);
+    auto watcher = std::make_shared<MockFileWatcher>(100ms);
+    f.manager->enableHotReload(watcher);
+    std::vector<std::pair<AssetUuid, ErrorCode>> notes;
+    f.manager->onAssetReloaded([&](const AssetUuid& id, const Status& st) { notes.emplace_back(id, st.code()); });
+
+    auto matH = f.manager->loadBlocking<TextAsset>(mat).value();
+    CHECK(matH.get()->dependencyTexts.size() == 1u && matH.get()->dependencyTexts[0] == "A");
+
+    // The artist swaps the texture and moves the material to another budget category in the .meta.
+    writeMeta("hull.mat.meta", AssetMeta{mat, "text", "hero", {texB}, {{"shader", "toon"}}});
+    watcher->inject(tmp.path() / "hull.mat.meta", FileChangeKind::Modified);
+    watcher->advance(100ms);
+    f.pumpUntilIdle();
+    CHECK_EQ(f.manager->stats().metaReloads, 1u);
+    CHECK_EQ(f.registry->find(mat)->properties.at("shader"), std::string("toon"));
+    CHECK_EQ(matH.version(), 1u);
+    CHECK(matH.get()->dependencyTexts.size() == 1u && matH.get()->dependencyTexts[0] == "B");
+    CHECK_EQ(f.manager->state(texB), AssetState::Ready);
+    bool hero = false;
+    for (const auto& s : f.manager->budgetStats()) {
+        hero = hero || (s.name == "hero" && s.used == 4u);
+    }
+    CHECK(hero);
+    // The old dependency is no longer held by the material: collectable.
+    CHECK(f.manager->collectGarbage() >= 1u);
+    CHECK_EQ(f.manager->state(texA), AssetState::Unloaded);
+
+    // A .meta introducing a cycle is rejected: registry restored, live version kept, subscribers told.
+    writeMeta("b.tex.meta", AssetMeta{texB, "text", "textures", {mat}, {}});
+    watcher->inject(tmp.path() / "b.tex.meta", FileChangeKind::Modified);
+    watcher->advance(100ms);
+    f.pumpUntilIdle();
+    CHECK(f.registry->find(texB)->dependencies.empty());
+    CHECK(!notes.empty() && notes.back().first == texB && notes.back().second == ErrorCode::DependencyCycle);
+    CHECK(matH.isReady() && matH.get()->dependencyTexts[0] == "B");
+
+    // A half-written .meta is ignored until a valid save arrives; changing the type is refused.
+    tmp.writeFile("hull.mat.meta", "# cypakyr-meta 1\nuuid = ");
+    watcher->inject(tmp.path() / "hull.mat.meta", FileChangeKind::Modified);
+    watcher->advance(100ms);
+    f.pumpUntilIdle();
+    CHECK_EQ(f.registry->find(mat)->type, std::string("text"));
+    writeMeta("hull.mat.meta", AssetMeta{mat, "mesh", "hero", {}, {}});
+    watcher->inject(tmp.path() / "hull.mat.meta", FileChangeKind::Modified);
+    watcher->advance(100ms);
+    f.pumpUntilIdle();
+    CHECK(!notes.empty() && notes.back().first == mat && notes.back().second == ErrorCode::TypeMismatch);
+    CHECK(matH.isReady() && matH.get()->text == "HULL");
+
+    // A brand new .meta registers a new asset that can be loaded right away.
+    const AssetUuid fresh = AssetUuid::generateV4();
+    tmp.writeFile("new.tex", "NEW");
+    writeMeta("new.tex.meta", AssetMeta{fresh, "text", "textures", {}, {}});
+    watcher->inject(tmp.path() / "new.tex.meta", FileChangeKind::Added);
+    watcher->advance(100ms);
+    f.pumpUntilIdle();
+    CHECK(f.registry->find(fresh).has_value());
+    CHECK(f.manager->loadBlocking<TextAsset>(fresh).ok());
+}
+
 void testHandlesAndShutdown(TestContext& ctx) {
     std::shared_ptr<const TextAsset> survivor;
     AssetHandle<TextAsset> outlives;
@@ -599,6 +735,8 @@ int main() {
     testBudgetsAndLru(ctx);
     testHardBudget(ctx);
     testHotReload(ctx);
+    testReloadCascadeAndRescan(ctx);
+    testMetaHotReload(ctx);
     testHandlesAndShutdown(ctx);
     return ctx.summary("AssetManagerRegression");
 }

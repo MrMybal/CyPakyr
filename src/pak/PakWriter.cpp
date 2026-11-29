@@ -22,9 +22,30 @@ using namespace pak;
 class PakWriter::Sink {
 public:
     virtual ~Sink() = default;
-    virtual Status append(ByteSpan data) = 0;
     virtual Status patch(std::uint64_t offset, ByteSpan data) = 0;
     [[nodiscard]] std::uint64_t position() const noexcept { return position_; }
+
+    /// Appends bytes; while page hashing is active, bytes past the header feed the per-page XXH64.
+    Status append(ByteSpan data) {
+        CYPAKYR_RETURN_IF_ERROR(appendRaw(data));
+        if (pageSize_ != 0) {
+            hashPages(position_, data);
+        }
+        position_ += data.size();
+        return Status::success();
+    }
+
+    void startPageHashing(std::uint32_t pageSize) noexcept { pageSize_ = pageSize; }
+
+    /// Closes the last page and stops hashing (call right before writing the index).
+    std::vector<std::uint64_t> finishPageHashing() {
+        if (pageSize_ != 0 && pageOpen_) {
+            pageHashes_.push_back(hasher_.digest());
+        }
+        pageSize_ = 0;
+        pageOpen_ = false;
+        return std::move(pageHashes_);
+    }
 
     Status appendZeros(std::uint64_t count) {
         static const Byte kZeros[4096] = {};
@@ -37,7 +58,44 @@ public:
     }
 
 protected:
+    virtual Status appendRaw(ByteSpan data) = 0;
+
+private:
+    void hashPages(std::uint64_t at, ByteSpan data) {
+        std::size_t i = 0;
+        if (at < kHeaderSize) { // the header is patched last: never hashed
+            const auto skip = static_cast<std::size_t>(std::min<std::uint64_t>(kHeaderSize - at, data.size()));
+            i += skip;
+            at += skip;
+        }
+        while (i < data.size()) {
+            const std::uint64_t page = at / pageSize_;
+            if (!pageOpen_) {
+                pageOpen_ = true;
+                currentPage_ = page;
+                hasher_.reset();
+            } else if (page != currentPage_) {
+                pageHashes_.push_back(hasher_.digest());
+                currentPage_ = page;
+                hasher_.reset();
+            }
+            const std::uint64_t pageEnd = (page + 1) * pageSize_;
+            const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(pageEnd - at, data.size() - i));
+            hasher_.update(data.data() + i, n);
+            i += n;
+            at += n;
+        }
+    }
+
+protected:
     std::uint64_t position_ = 0;
+
+private:
+    std::uint32_t pageSize_ = 0;
+    bool pageOpen_ = false;
+    std::uint64_t currentPage_ = 0;
+    Xxh64Hasher hasher_;
+    std::vector<std::uint64_t> pageHashes_;
 };
 
 namespace {
@@ -45,9 +103,8 @@ namespace {
 class MemorySink final : public PakWriter::Sink {
 public:
     explicit MemorySink(ByteBuffer& out) : out_(out) { out_.clear(); }
-    Status append(ByteSpan data) override {
+    Status appendRaw(ByteSpan data) override {
         out_.insert(out_.end(), data.begin(), data.end());
-        position_ += data.size();
         return Status::success();
     }
     Status patch(std::uint64_t offset, ByteSpan data) override {
@@ -66,12 +123,11 @@ class FileSink final : public PakWriter::Sink {
 public:
     explicit FileSink(const std::filesystem::path& path) : file_(path, std::ios::binary | std::ios::trunc) {}
     [[nodiscard]] bool isOpen() const { return file_.is_open(); }
-    Status append(ByteSpan data) override {
+    Status appendRaw(ByteSpan data) override {
         file_.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
         if (!file_) {
             return Status(ErrorCode::IoError, "write failed");
         }
-        position_ += data.size();
         return Status::success();
     }
     Status patch(std::uint64_t offset, ByteSpan data) override {
@@ -346,6 +402,11 @@ Result<PakWriteStats> PakWriter::writeTo(Sink& sink) const {
     if (entries_.size() > 0xFFFFFFFFull) {
         return Status(ErrorCode::LimitExceeded, "too many entries");
     }
+    if (options_.pageHashSize != 0 && (!isPowerOfTwo(options_.pageHashSize) ||
+                                       options_.pageHashSize < kMinPageHashSize ||
+                                       options_.pageHashSize > kMaxPageHashSize)) {
+        return Status(ErrorCode::InvalidArgument, "page hash size must be 0 or a power of two in [512, 1 MiB]");
+    }
 
     struct Blob {
         const InputEntry* source = nullptr;
@@ -363,6 +424,7 @@ Result<PakWriteStats> PakWriter::writeTo(Sink& sink) const {
     std::string strings;
 
     CYPAKYR_RETURN_IF_ERROR(sink.appendZeros(kHeaderSize));
+    sink.startPageHashing(options_.pageHashSize);
     ByteBuffer compressed;
 
     for (const auto& [path, input] : entries_) {
@@ -461,12 +523,19 @@ Result<PakWriteStats> PakWriter::writeTo(Sink& sink) const {
     // Index.
     const std::uint64_t indexOffset = alignUp(sink.position(), kIndexAlignment);
     CYPAKYR_RETURN_IF_ERROR(sink.appendZeros(indexOffset - sink.position()));
+    const std::vector<std::uint64_t> pageHashes = sink.finishPageHashing();
+    if (pageHashes.size() != pageHashCountFor(indexOffset, options_.pageHashSize) || pageHashes.size() > 0xFFFFFFFFull) {
+        return Status(ErrorCode::Internal, "page hash table size mismatch");
+    }
     PakIndexPreamble pre;
     pre.blockCount = static_cast<std::uint32_t>(blockRecords.size());
     pre.stringTableSize = static_cast<std::uint32_t>(strings.size());
     pre.baseIndexChecksum = patch_ ? baseIndexChecksum_ : 0;
+    const bool withPages = !pageHashes.empty();
+    pre.pageSize = withPages ? options_.pageHashSize : 0u;
+    pre.pageHashCount = static_cast<std::uint32_t>(pageHashes.size());
     ByteBuffer index(kIndexPreambleSize + records.size() * kEntryRecordSize + blockRecords.size() * kBlockRecordSize +
-                     strings.size());
+                     strings.size() + pageHashes.size() * kPageHashRecordSize);
     encodePreamble(pre, index.data());
     std::size_t at = kIndexPreambleSize;
     for (const auto& rec : records) {
@@ -479,6 +548,11 @@ Result<PakWriteStats> PakWriter::writeTo(Sink& sink) const {
     }
     if (!strings.empty()) {
         std::memcpy(index.data() + at, strings.data(), strings.size());
+        at += strings.size();
+    }
+    for (const std::uint64_t h : pageHashes) {
+        storeU64(index.data() + at, h);
+        at += kPageHashRecordSize;
     }
     CYPAKYR_RETURN_IF_ERROR(sink.append(index));
 
@@ -487,7 +561,7 @@ Result<PakWriteStats> PakWriter::writeTo(Sink& sink) const {
     header.dataAlignment = options_.dataAlignment;
     header.indexOffset = indexOffset;
     header.indexSize = index.size();
-    header.flags = patch_ ? kHeaderFlagPatch : 0u;
+    header.flags = (patch_ ? kHeaderFlagPatch : 0u) | (withPages ? kHeaderFlagPageHashes : 0u);
     header.indexChecksum = xxh64(index);
     std::uint8_t headerBytes[kHeaderSize];
     encodeHeader(header, headerBytes);

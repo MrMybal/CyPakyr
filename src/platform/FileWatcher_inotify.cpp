@@ -13,6 +13,7 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace cypakyr::detail {
 namespace {
@@ -57,7 +58,12 @@ public:
             return Status(ErrorCode::NotFound, "not a directory");
         }
         std::lock_guard lock(mutex_);
-        return addWatchLocked(std::filesystem::absolute(directory, ec), recursive, false);
+        const auto root = std::filesystem::absolute(directory, ec);
+        Status st = addWatchLocked(root, recursive, false);
+        if (st.ok()) {
+            roots_.push_back(root);
+        }
+        return st;
     }
 
     void unwatchAll() override {
@@ -71,6 +77,7 @@ public:
 #endif
         }
         watches_.clear();
+        roots_.clear();
     }
 
     std::size_t poll(std::vector<FileChangeEvent>& out) override {
@@ -127,6 +134,12 @@ private:
             for (ssize_t at = 0; at < len;) {
                 const auto* ev = reinterpret_cast<const struct inotify_event*>(buffer + at);
                 at += static_cast<ssize_t>(sizeof(struct inotify_event) + ev->len);
+                if ((ev->mask & IN_Q_OVERFLOW) != 0) {
+                    for (const auto& root : roots_) {
+                        debouncer_.push(root, FileChangeKind::Overflow, now);
+                    }
+                    continue;
+                }
                 const auto it = watches_.find(ev->wd);
                 if (it == watches_.end()) {
                     continue;
@@ -159,6 +172,7 @@ private:
     FileChangeDebouncer debouncer_;
     std::mutex mutex_;
     std::map<int, WatchInfo> watches_;
+    std::vector<std::filesystem::path> roots_;
     int fd_ = -1;
     int stopPipe_[2] = {-1, -1};
     std::thread thread_;

@@ -19,6 +19,9 @@ enum class FileChangeKind : std::uint8_t {
     Added,
     Modified,
     Removed,
+    /// The OS dropped notifications (buffer overflow). `path` is the watched root: consumers must rescan it
+    /// (the AssetManager compares every resident asset with its source size / modification stamp).
+    Overflow,
 };
 
 [[nodiscard]] const char* toString(FileChangeKind kind) noexcept;
@@ -37,7 +40,7 @@ struct FileWatcherConfig {
 
 /// Coalesces raw OS notifications per path and releases them after a quiet period. Thread-safe.
 /// Merge rules within a burst: Added+Modified = Added, Added+Removed = (dropped), Removed+Added = Modified,
-/// anything+Removed = Removed.
+/// anything+Removed = Removed. An Overflow is reported once per watched root and burst.
 class FileChangeDebouncer {
 public:
     using Clock = std::chrono::steady_clock;
@@ -53,6 +56,7 @@ private:
     struct Pending {
         bool existsNow;
         bool existedBefore;
+        bool overflow;
         Clock::time_point last;
     };
     std::chrono::milliseconds debounce_;

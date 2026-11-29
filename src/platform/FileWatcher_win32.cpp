@@ -127,10 +127,16 @@ private:
                 return;
             }
             if (!::GetOverlappedResult(w.handle, &w.ov, &bytes, FALSE)) {
-                return;
+                if (::GetLastError() != ERROR_NOTIFY_ENUM_DIR) {
+                    return;
+                }
+                bytes = 0; // the system could not record the changes: same as an overflow
             }
             if (bytes > 0) {
-                parse(w, bytes); // bytes == 0: buffer overflow, events lost (a rescan would be needed)
+                parse(w, bytes);
+            } else {
+                // Buffer overflow: individual events were lost, ask consumers to rescan this root.
+                debouncer_.push(w.dir, FileChangeKind::Overflow, FileChangeDebouncer::Clock::now());
             }
             if (!issue(w)) {
                 return;
