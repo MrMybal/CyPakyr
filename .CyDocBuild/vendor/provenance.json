@@ -1,0 +1,8 @@
+{
+  "revision": "3d6b2f555d91b30439aafadb7a2377eb0481263e",
+  "version": "0.2.0",
+  "packCommand": "npm pack --ignore-scripts (built checkout)",
+  "source": "https://github.com/MrMybal/CyDoc",
+  "sha256": "d56ffdc89733de58f71a1951196c0bead33914e812c41d8ae4e8513d3d13c863",
+  "name": "cydoc"
+}

@@ -1,6 +1,24 @@
 # CyPakyr — Version history
 
+## Current status and limits
+
+The library is **0.1.0**, with the development changes below. The archive format
+remains **.cypak v1**. The separate documentation reader uses **CyDoc 0.2.0**.
+This distribution provides source builds.
+
+* The macOS FSEvents backend still needs validation on a macOS host.
+* Linux Clang outside Android has no recorded project campaign.
+* CyFold codecs and CyKive metadata require their optional bridges, disabled by default.
+* XXH64 detects corruption; archives provide neither encryption nor cryptographic signatures.
+* Applications supply texture, mesh and audio decoders and GPU integration.
+* Watcher overflow rescans resident source stamps; metadata needs an explicit `scanMeta` rescan.
+
+Report problems in the [GitHub issue tracker](https://github.com/MrMybal/CyPakyr/issues).
+No per-version bug-ticket list is published. [Français](VERSION.fr.md).
+
 ## Unreleased (after 0.1.0)
+
+* Complete English/French manual with the CyDoc 0.2.0 offline reader and CMake installation support.
 
 * `.cypak`: optional page-hash table (header flag bit 1, preamble fields 24–31, default 4 KiB pages): every
   ReadRange / block / zero-copy view is verified; v1-compatible (same magic, older archives still open).

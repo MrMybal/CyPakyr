@@ -1,54 +1,105 @@
-# CyPakyr
+<table width="100%">
+  <tr>
+    <td width="300" align="left" valign="top">
+      <a href="Documentation/Documentation.html#/en/overview">Manual (local HTML)</a><br>
+      <a href="https://github.com/MrMybal/CyPakyr">Repository</a><br><br>
+      <sub>README</sub><br>
+      <a href="README.md">English</a> · <a href="README.fr.md">Français</a>
+    </td>
+    <td width="400" align="center" valign="middle">
+      <strong>CyPakyr</strong><br><sub>C++20 · VFS · .cypak · Assets</sub>
+    </td>
+    <td width="300" align="right" valign="top">
+      <p><sub>Library license</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
+      <p><sub>Version</sub><br><a href="VERSION.md"><strong>0.1.0 + development changes</strong></a><br><strong>IN DEVELOPMENT</strong></p>
+      <p><a href="https://github.com/MrMybal/CyPakyr/archive/refs/heads/main.zip">Download source</a><br><sub>Windows · Linux · Android backends</sub></p>
+    </td>
+  </tr>
+</table>
 
-**File system & data layer of Cyngine** — standalone C++20 (MIT, zero third-party dependency):
+<h1 align="center">CyPakyr</h1>
 
-* **VFS** with prioritized overlay mounts — Base 0 < DLC/Patch 100 < Mods 200 < DevLocal 1000 — over loose
-  directories, `.cypak` archives, memory and Android APK assets; strict anti path-traversal.
-* **`.cypak` archives** — bit-for-bit deterministic, magic `"CYPAKYR\x01"`, XXH64 content deduplication, 4 KB-aligned
-  blobs (DMA / mmap / zero-copy), `ReadRange` that decodes only the touched blocks, incremental **patch paks with
-  tombstones**, pluggable `IPakCompressor` (built-in `StoredRaw`, CyFold codecs via the optional bridge).
-* **`AsyncIoQueue`** — 4 priority levels, `CancelToken` cancellation, concurrent range reads, telemetry (MB/s, p50/p99).
-* **`FileWatcher`** — win32 / inotify / FSEvents / polling backends + deterministic `MockFileWatcher`.
-* **`AssetManager`** — 128-bit `AssetUuid`, generational `AssetHandle<T>`, async loading with dependency graph and
-  cycle detection, per-category memory budgets with safe LRU eviction, atomic live hot-reload, standalone `.meta`.
+The standalone file and data layer of Cyngine, for C++20 game engines and content tools. Read virtual paths from directories, memory, archives or Android APK assets; schedule streaming I/O and manage typed assets by UUID.
 
-```cpp
-#include <cypakyr/CyPakyr.h>
-using namespace cypakyr;
+> **IN DEVELOPMENT · Library 0.1.0**
+>
+> The source includes additional changes after 0.1.0. Read the [version notes and known limits](VERSION.md). The archive format remains v1; the documentation uses the separate CyDoc 0.2.0 reader.
 
-auto vfs = std::make_shared<Vfs>();
-vfs->mount("/game", PakArchiveMount::open("base.cypak").value(), MountPriorities::Base);
-vfs->mount("/game", PakArchiveMount::open("patch_1_2.cypak").value(), MountPriorities::Patch);
-vfs->mount("/game", LocalDirMount::create("D:/MyGame/Content").value(), MountPriorities::DevLocal);
+## Working with CyPakyr
 
-auto io = std::make_shared<AsyncIoQueue>(vfs);
-AssetManager assets(vfs, io, registry);
-assets.registerLoader<Texture>(std::make_shared<MyTextureLoader>());
-AssetHandle<Texture> albedo = assets.loadAsync<Texture>(albedoUuid, IoPriority::High);
-// every frame:
-assets.pollCompleted(std::chrono::milliseconds(2));
-if (auto tex = albedo.get()) { /* draw */ }
+Mount base content, DLC, patches, mods and development directories at the same virtual root. Priorities select the visible file; patch tombstones hide deleted content. Build `.cypak` archives with the CLI or `PakWriter`, stream only the byte ranges you need, and supply application-specific asset loaders for textures, meshes or audio.
+
+- **VFS:** portable UTF-8 paths, traversal rejection, concurrent reads and copy-on-write mount tables.
+- **Archives:** deterministic output, content deduplication, 4 KiB alignment, mmap/positional reads, block codecs and incremental patches.
+- **Integrity:** content checksums and optional page hashes for range reads; XXH64 is a corruption check, not cryptographic authentication.
+- **Asynchronous I/O:** four priorities, cancellation, futures/callbacks, whole-file writes and telemetry.
+- **Assets:** UUID registry, generational handles, dependencies, memory budgets, LRU eviction and atomic hot-reload with dependency cascades.
+- **File changes:** win32, inotify, FSEvents and polling backends, plus a deterministic mock watcher. macOS remains unvalidated.
+
+---
+
+## Installation
+
+Build from source with **CMake 3.24+**, a **C++20 compiler** and **Ninja** for the presets. The default C++ library has no third-party dependency and performs no configure-time downloads. The Python helpers require Python 3.10+; Node.js is needed only to regenerate the manual.
+
+After cloning or extracting the source, open [Documentation/Documentation.html](Documentation/Documentation.html#/en/overview) from your local checkout. Keep its `DocData/` directory alongside it. The English/French reader runs without a server; GitHub's file viewer does not execute this HTML manual.
+
+## Source and build
+
+```sh
+git clone https://github.com/MrMybal/CyPakyr.git
+cd CyPakyr
 ```
 
-## Build
+In a Visual Studio x64 developer shell on Windows:
 
-```bash
-cmake --preset windows-msvc-release        # or unix-release
+```sh
+cmake --preset windows-msvc-release
 cmake --build --preset windows-msvc-release
 ctest --preset windows-msvc-release
 cmake --install build/windows-msvc-release --prefix build/install
 ```
 
-Consumers: `find_package(CyPakyr CONFIG REQUIRED)` then link `CyPakyr::CyPakyr` (or `CyPakyr::Vfs`,
-`CyPakyr::Packer`, `CyPakyr::Assets`). Options: `CYPAKYR_BUILD_TESTS`, `CYPAKYR_BUILD_MEASUREMENTS`,
-`CYPAKYR_BUILD_EXAMPLES`, `CYPAKYR_BUILD_CLI`, `CYPAKYR_SANITIZE_ADDRESS`, `CYPAKYR_SANITIZE_THREAD`,
-`CYPAKYR_WARNINGS_AS_ERRORS`, `CYPAKYR_ENABLE_CYFOLD` (OFF), `CYPAKYR_ENABLE_CYKIVE` (OFF).
-Helpers: `scripts/build.py`, `scripts/validate.py`, `scripts/build_android.py`.
+Use `unix-release` on Linux/macOS, with target validation required for macOS. The portable helper can prepare Visual Studio automatically:
 
-## Documentation
-[Architecture](docs/Architecture.md) · [VFS & priorities](docs/VfsAndMountPriorities.md) ·
-[.cypak format](docs/PakFormatSpec.md) · [Async streaming & hot-reload](docs/AsyncStreamingAndHotReload.md) ·
-[Asset manager & UUID](docs/AssetManagerAndUuid.md) · [Validation](docs/Validation.md) ·
-[Consumer handoff](docs/ConsumerHandoff.md) · [Execution plan](docs/ExecutionPlan.md) · [Français](README.fr.md)
+```sh
+python scripts/build.py --config Release --tests --examples --cli --werror --test-after-build
+```
 
-License: MIT — Copyright © 2026 MrMybal CyberAlien.
+Consume an installed package with its prefix in `CMAKE_PREFIX_PATH`:
+
+```cmake
+find_package(CyPakyr 0.1 CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE CyPakyr::CyPakyr)
+```
+
+Individual targets are `CyPakyr::Vfs`, `CyPakyr::Packer` and `CyPakyr::Assets`. The optional `CYPAKYR_ENABLE_CYFOLD` and `CYPAKYR_ENABLE_CYKIVE` bridges default to `OFF`. See the [integration guide](Documentation/Documentation.html#/en/build), [examples](examples/) and [CMake options](CMakeLists.txt).
+
+---
+
+## License
+
+CyPakyr uses the [MIT license](LICENSE). Copyright © 2026 MrMybal CyberAlien.
+
+| Library · source | License · terms | Use / scope |
+| --- | --- | --- |
+| CyPakyr C++ library | [MIT](LICENSE) | Core runtime; no required third-party C++ libraries |
+| [CyDoc 0.2.0](https://github.com/MrMybal/CyDoc) | [MIT notice](Documentation/DocData/licenses/cydoc.txt) | Documentation generation and bundled offline reader |
+| [Marked](https://github.com/markedjs/marked) | [MIT notice](Documentation/DocData/licenses/marked.txt) | Build-time Markdown compilation |
+| [PrismJS](https://github.com/PrismJS/prism) | [MIT notice](Documentation/DocData/licenses/prismjs.txt) | Build-time code highlighting |
+| [esbuild](https://github.com/evanw/esbuild) | [MIT notice](Documentation/DocData/licenses/esbuild.txt) | Documentation build tool and platform executable |
+
+The documentation toolchain is pinned separately in `.CyDocBuild/`. Preserve the full notices distributed with the reader. CyFold/CyKive are optional external integrations; retain the terms supplied with those packages when enabling them.
+
+## References
+
+- [English manual](Documentation/Documentation.html#/en/overview) · [French manual](Documentation/Documentation.html#/fr/overview)
+- [Version notes](VERSION.md) · [Issue tracker](https://github.com/MrMybal/CyPakyr/issues)
+- [Source repository](https://github.com/MrMybal/CyPakyr) · [Consumer integration notes](docs/ConsumerHandoff.md)
+
+<details>
+<summary><strong>AI Usage</strong></summary>
+
+- [Manual and integration guide for agents](Documentation/DocAI.md)
+
+</details>

@@ -11,3 +11,14 @@
 *.cypak.tmp
 CMakeUserPresets.json
 __pycache__/
+
+# Local work and documentation dependencies
+/Nouveau Text Document.txt
+/.CyDocBuild/node_modules/
+/.CyDocBuild/internal/
+.env
+.env.*
+!.env.example
+/.codex/
+/.claude/
+/.agents/
