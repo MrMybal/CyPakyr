@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.24)
+project(CyPakyrTraceConsumer LANGUAGES CXX)
+find_package(CyPakyr 0.1 CONFIG REQUIRED)
+if(NOT CyPakyr_TRACE)
+    message(FATAL_ERROR "Expected an instrumented package")
+endif()
+add_executable(trace_consumer main.cpp)
+target_link_libraries(trace_consumer PRIVATE CyPakyr::CyPakyr CyInsightLib::CyInsightLib CyInsightLib::Trace)
+if(WIN32)
+    add_custom_command(TARGET trace_consumer POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:CyInsightLib::CyInsightLib> $<TARGET_FILE_DIR:trace_consumer>)
+endif()

@@ -1,5 +1,6 @@
 // CyPakyr — Copyright (c) 2026 MrMybal CyberAlien — MIT License
 // Portable parts of the file watcher: debouncer, mock backend, polling backend, factory.
+#include "Trace.h"
 #include "cypakyr/vfs/FileWatcher.h"
 
 #include "../platform/FileWatcherBackends.h"
@@ -26,6 +27,11 @@ const char* toString(FileChangeKind kind) noexcept {
 // ---------------------------------------------------------------------------------------------------------
 
 void FileChangeDebouncer::push(const std::filesystem::path& path, FileChangeKind kind, Clock::time_point now) {
+#if CYPAKYR_TRACE_ENABLED
+    if (kind == FileChangeKind::Overflow) {
+        CYPAKYR_TRACE_EVENT("CyPakyr.Watcher.Overflow");
+    }
+#endif
     std::lock_guard lock(mutex_);
     if (kind == FileChangeKind::Overflow) {
         auto& p = pending_[path];

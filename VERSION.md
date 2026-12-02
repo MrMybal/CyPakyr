@@ -18,6 +18,8 @@ No per-version bug-ticket list is published. [Français](VERSION.fr.md).
 
 ## Unreleased (after 0.1.0)
 
+* Optional CyInsightLib instrumentation for VFS, archives, I/O and assets; CLI `--trace`, shared host sessions and runtime-free default builds.
+
 * Complete English/French manual with the CyDoc 0.2.0 offline reader and CMake installation support.
 
 * `.cypak`: optional page-hash table (header flag bit 1, preamble fields 24–31, default 4 KiB pages): every

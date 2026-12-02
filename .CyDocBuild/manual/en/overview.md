@@ -4,7 +4,7 @@ title: CyPakyr
 description: Files, archives, streaming and UUID assets for C++20 applications.
 section: Manual
 order: 0
-revision: 1
+revision: 2
 previous:
 next: quickstart
 ---
@@ -26,6 +26,7 @@ Your application supplies texture, mesh and audio loaders. CyPakyr handles file 
 | Load without blocking and cancel obsolete work | [Asynchronous I/O](doc:streaming) |
 | Load dependencies and reload edited content | [Asset management](doc:assets) |
 | Inspect public contracts | [API reference](doc:api), [archive format](doc:format) |
+| Capture CPU timings and I/O metrics | [CyInsightLib tracing](doc:tracing) |
 | Diagnose a failure | [Troubleshooting](doc:troubleshooting) |
 
 ## Data flow {#data-flow}

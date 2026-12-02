@@ -1,4 +1,5 @@
 // CyPakyr — Copyright (c) 2026 MrMybal CyberAlien — MIT License
+#include "Trace.h"
 #include "cypakyr/pak/PakReader.h"
 
 #include "cypakyr/core/Hash.h"
@@ -19,6 +20,7 @@ Status corrupt(const std::string& what) { return Status(ErrorCode::Corrupt, "cor
 } // namespace
 
 Result<std::shared_ptr<PakReader>> PakReader::open(const std::filesystem::path& path, PakOpenOptions options) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakReader.open");
     auto source = openFileByteSource(path, options.memoryMap);
     if (!source) {
         return source.status();
@@ -31,6 +33,7 @@ Result<std::shared_ptr<PakReader>> PakReader::openMemory(ByteBuffer bytes, PakOp
 }
 
 Result<std::shared_ptr<PakReader>> PakReader::open(std::shared_ptr<IByteSource> source, PakOpenOptions options) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakReader.open");
     if (!source) {
         return Status(ErrorCode::InvalidArgument, "null byte source");
     }
@@ -45,6 +48,7 @@ Result<std::shared_ptr<PakReader>> PakReader::open(std::shared_ptr<IByteSource> 
 }
 
 Status PakReader::load() {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakReader.load");
     const std::uint64_t fileSize = source_->size();
     if (fileSize < kHeaderSize) {
         return Status(ErrorCode::Truncated, "file smaller than a .cypak header");
@@ -261,6 +265,7 @@ bool PakReader::isDirectory(std::string_view relDir) const noexcept {
 }
 
 Status PakReader::verifyPages(std::uint64_t offset, std::uint64_t size, bool force) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakReader.verifyPages");
     if (pageHashes_.empty() || size == 0 || (!options_.verifyPages && !force)) {
         return Status::success();
     }
@@ -293,6 +298,7 @@ Status PakReader::verifyPages(std::uint64_t offset, std::uint64_t size, bool for
 }
 
 Status PakReader::readBlock(const PakEntryInfo& e, std::uint32_t blockIndex, MutableByteSpan dst) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakReader.readBlock");
     const PakBlockRecord& blk = blocks_[e.firstBlock + blockIndex];
     const std::uint64_t at = e.dataOffset + blk.offset;
     CYPAKYR_RETURN_IF_ERROR(verifyPages(at, blk.storedSize));
@@ -324,6 +330,7 @@ Status PakReader::readBlock(const PakEntryInfo& e, std::uint32_t blockIndex, Mut
 }
 
 Result<std::size_t> PakReader::readRange(std::size_t index, std::uint64_t offset, MutableByteSpan dst) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakReader.readRange");
     if (index >= entries_.size()) {
         return Status(ErrorCode::InvalidArgument, "entry index out of range");
     }
@@ -367,6 +374,7 @@ Result<std::size_t> PakReader::readRange(std::size_t index, std::uint64_t offset
 }
 
 Result<ByteBuffer> PakReader::readAll(std::size_t index, std::uint64_t maxSize) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakReader.readAll");
     if (index >= entries_.size()) {
         return Status(ErrorCode::InvalidArgument, "entry index out of range");
     }
@@ -389,6 +397,7 @@ Result<ByteBuffer> PakReader::readAll(std::size_t index, std::uint64_t maxSize) 
 }
 
 Result<ByteSpan> PakReader::mappedView(std::size_t index) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakReader.mappedView");
     if (index >= entries_.size()) {
         return Status(ErrorCode::InvalidArgument, "entry index out of range");
     }
@@ -405,6 +414,7 @@ Result<ByteSpan> PakReader::mappedView(std::size_t index) const {
 }
 
 Status PakReader::verifyAll() const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakReader.verifyAll");
     if (!pageHashes_.empty()) {
         // Every page, padding included, regardless of the verification cache.
         CYPAKYR_RETURN_IF_ERROR(verifyPages(kHeaderSize, header_.indexOffset - kHeaderSize, true));

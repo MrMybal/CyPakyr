@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Portable build helper for CyPakyr (no network access, no third-party Python packages)."""
+"""Portable CyPakyr build helper (no third-party Python packages; --trace may fetch CyInsightLib)."""
 
 import argparse
 import os
@@ -27,7 +27,7 @@ def find_tool(name: str) -> str:
 
 def msvc_environment() -> dict:
     """Returns the environment of vcvars64.bat when cl.exe is not already available (Windows only)."""
-    env = dict(os.environ)
+    env = {key.upper(): value for key, value in os.environ.items()} if os.name == "nt" else dict(os.environ)
     if os.name != "nt" or shutil.which("cl"):
         return env
     for edition in ("Community", "Professional", "Enterprise", "BuildTools"):
@@ -37,7 +37,7 @@ def msvc_environment() -> dict:
             for line in out.stdout.splitlines():
                 key, sep, value = line.partition("=")
                 if sep:
-                    env[key] = value
+                    env[key.upper()] = value
             return env
     return env
 
@@ -55,6 +55,7 @@ def main() -> int:
     parser.add_argument("--measurements", action="store_true")
     parser.add_argument("--examples", action="store_true")
     parser.add_argument("--cli", action="store_true")
+    parser.add_argument("--trace", action="store_true", help="instrument CyPakyr with the common CyInsightLib runtime")
     parser.add_argument("--asan", action="store_true", help="AddressSanitizer (+UBSan on GCC/Clang)")
     parser.add_argument("--tsan", action="store_true", help="ThreadSanitizer (GCC/Clang only)")
     parser.add_argument("--werror", action="store_true")
@@ -72,6 +73,7 @@ def main() -> int:
         cmake, "-S", ROOT, "-B", build_dir, "-G", "Ninja",
         f"-DCMAKE_MAKE_PROGRAM={find_tool('ninja')}",
         f"-DCMAKE_BUILD_TYPE={args.config}",
+        f"-DCYPAKYR_TRACE={on(args.trace)}",
         f"-DCYPAKYR_BUILD_TESTS={on(args.tests or args.test_after_build)}",
         f"-DCYPAKYR_BUILD_MEASUREMENTS={on(args.measurements)}",
         f"-DCYPAKYR_BUILD_EXAMPLES={on(args.examples)}",

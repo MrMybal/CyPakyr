@@ -5,9 +5,9 @@ description: Compiler la bibliothèque C++20 et utiliser les cibles CMake instal
 section: Manuel
 parent: overview
 order: 20
-sourceRevision: 1
+sourceRevision: 2
 previous: quickstart
-next: vfs
+next: tracing
 ---
 
 ## Prérequis {#requirements}
@@ -46,6 +46,7 @@ Transmettez le préfixe d'installation par `CMAKE_PREFIX_PATH`. Pour lier moins 
 
 | Option CMake | Rôle |
 | --- | --- |
+| `CYPAKYR_TRACE` | [Instrumentation CyInsightLib](doc:tracing) optionnelle, désactivée par défaut |
 | `CYPAKYR_BUILD_CLI` / `CYPAKYR_BUILD_EXAMPLES` | Compiler la CLI / les trois exemples |
 | `CYPAKYR_BUILD_TESTS` / `CYPAKYR_BUILD_MEASUREMENTS` | Suites de régression / mesures de performance |
 | `CYPAKYR_WARNINGS_AS_ERRORS` | Traiter les avertissements comme des erreurs |

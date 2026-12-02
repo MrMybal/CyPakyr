@@ -1,4 +1,5 @@
 // CyPakyr — Copyright (c) 2026 MrMybal CyberAlien — MIT License
+#include "Trace.h"
 #include "cypakyr/assets/AssetManager.h"
 
 #include <algorithm>
@@ -171,6 +172,7 @@ struct AssetManager::Impl {
     }
 
     void evictLocked(std::uint32_t index) {
+        CYPAKYR_TRACE_SCOPE("CyPakyr.AssetManager.evict");
         auto slot = slots[index];
         SlotInfo& info = infos[index];
         if (auto data = slot->exchangeData(nullptr)) {
@@ -267,6 +269,7 @@ struct AssetManager::Impl {
                 c.bytes = std::make_shared<const ByteBuffer>(std::move(r.data));
                 AssetLoadContext ctx{*record, *c.bytes, reload, nullptr};
                 try {
+                    CYPAKYR_TRACE_SCOPE("CyPakyr.AssetManager.decode");
                     auto decoded = loader->decodeErased(ctx);
                     if (decoded) {
                         c.decoded = std::move(decoded).value();
@@ -516,6 +519,7 @@ struct AssetManager::Impl {
     }
 
     Outcome process(Completion& c) {
+        CYPAKYR_TRACE_SCOPE("CyPakyr.AssetManager.finalize");
         AssetUuid uuid;
         {
             std::lock_guard lock(mutex);
@@ -786,6 +790,7 @@ Status AssetManager::registerLoaderErased(std::shared_ptr<IAssetLoaderBase> load
 
 detail::AssetHandleBase AssetManager::acquire(const AssetUuid& uuid, const void* typeKey, IoPriority priority,
                                               bool load) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.AssetManager.acquire");
     detail::AssetHandleBase handle;
     {
         std::lock_guard lock(impl_->mutex);
@@ -796,6 +801,7 @@ detail::AssetHandleBase AssetManager::acquire(const AssetUuid& uuid, const void*
 }
 
 std::size_t AssetManager::pollCompleted(std::chrono::microseconds budget) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.AssetManager.pollCompleted");
     const auto start = std::chrono::steady_clock::now();
     impl_->pumpHotReload();
     std::deque<Completion> work;
@@ -856,6 +862,7 @@ AssetState AssetManager::state(const AssetUuid& uuid) const {
 }
 
 Status AssetManager::requestReload(const AssetUuid& uuid) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.AssetManager.requestReload");
     {
         std::lock_guard lock(impl_->mutex);
         const auto it = impl_->byUuid.find(uuid);
@@ -900,6 +907,7 @@ void AssetManager::setBudget(std::string_view category, std::uint64_t bytes) {
 }
 
 std::size_t AssetManager::collectGarbage() {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.AssetManager.collectGarbage");
     std::size_t count = 0;
     {
         std::lock_guard lock(impl_->mutex);

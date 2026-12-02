@@ -1,4 +1,5 @@
 // CyPakyr — Copyright (c) 2026 MrMybal CyberAlien — MIT License
+#include "Trace.h"
 #include "cypakyr/vfs/MountPoint.h"
 
 #include "PathUtil.h"
@@ -61,6 +62,7 @@ Status IMount::remove(std::string_view rel) {
 // ---------------------------------------------------------------------------------------------------------
 
 Result<std::shared_ptr<LocalDirMount>> LocalDirMount::create(const std::filesystem::path& root, Options options) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.LocalDirMount.create");
     std::error_code ec;
     if (!std::filesystem::is_directory(root, ec)) {
         return Status(ErrorCode::NotFound, "mount root is not a directory: " + detail::utf8FromPath(root));
@@ -117,6 +119,7 @@ Result<FileStat> LocalDirMount::stat(std::string_view rel) const {
 }
 
 Result<std::size_t> LocalDirMount::readRange(std::string_view rel, std::uint64_t offset, MutableByteSpan dst) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.LocalDirMount.readRange");
     auto full = resolveNative(rel);
     if (!full) {
         return full.status();
@@ -133,6 +136,7 @@ Result<std::size_t> LocalDirMount::readRange(std::string_view rel, std::uint64_t
 }
 
 Status LocalDirMount::list(std::string_view relDir, std::vector<DirEntry>& out) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.LocalDirMount.list");
     auto full = resolveNative(relDir);
     if (!full) {
         return full.status();
@@ -169,6 +173,7 @@ Status LocalDirMount::list(std::string_view relDir, std::vector<DirEntry>& out) 
 }
 
 Status LocalDirMount::write(std::string_view rel, ByteSpan data) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.LocalDirMount.write");
     if (!options_.writable) {
         return Status(ErrorCode::Unsupported, "mount is read-only");
     }
@@ -321,6 +326,7 @@ Result<FileStat> MemoryMount::stat(std::string_view rel) const {
 }
 
 Result<std::size_t> MemoryMount::readRange(std::string_view rel, std::uint64_t offset, MutableByteSpan dst) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.MemoryMount.readRange");
     CYPAKYR_RETURN_IF_ERROR(VirtualPath::validateRelative(rel));
     auto bytes = find(rel);
     if (!bytes) {
@@ -379,6 +385,7 @@ Status MemoryMount::list(std::string_view relDir, std::vector<DirEntry>& out) co
 }
 
 Status MemoryMount::write(std::string_view rel, ByteSpan data) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.MemoryMount.write");
     if (!writable_) {
         return Status(ErrorCode::Unsupported, "mount is read-only");
     }

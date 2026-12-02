@@ -36,6 +36,8 @@ Mount base content, DLC, patches, mods and development directories at the same v
 - **Assets:** UUID registry, generational handles, dependencies, memory budgets, LRU eviction and atomic hot-reload with dependency cascades.
 - **File changes:** win32, inotify, FSEvents and polling backends, plus a deterministic mock watcher. macOS remains unvalidated.
 
+Enable optional [CyInsightLib tracing](Documentation/Documentation.html#/en/tracing) with `CYPAKYR_TRACE=ON` or `scripts/build.py --trace`. The CLI accepts `--trace capture.cytrace`; library users control their own shared session. Only CyPakyr sources are instrumented. The default build stays independent of this diagnostic runtime.
+
 ---
 
 ## Installation
@@ -84,6 +86,7 @@ CyPakyr uses the [MIT license](LICENSE). Copyright © 2026 MrMybal CyberAlien.
 | Library · source | License · terms | Use / scope |
 | --- | --- | --- |
 | CyPakyr C++ library | [MIT](LICENSE) | Core runtime; no required third-party C++ libraries |
+| [CyInsightLib 0.1.0](https://github.com/MrMybal/CyInsightLib) | [MIT notice](third_party/licenses/CyInsightLib.txt) | Optional shared diagnostic runtime, only with `CYPAKYR_TRACE=ON` |
 | [CyDoc 0.2.0](https://github.com/MrMybal/CyDoc) | [MIT notice](Documentation/DocData/licenses/cydoc.txt) | Documentation generation and bundled offline reader |
 | [Marked](https://github.com/markedjs/marked) | [MIT notice](Documentation/DocData/licenses/marked.txt) | Build-time Markdown compilation |
 | [PrismJS](https://github.com/PrismJS/prism) | [MIT notice](Documentation/DocData/licenses/prismjs.txt) | Build-time code highlighting |

@@ -5,9 +5,9 @@ description: Compile the C++20 library and consume its installed CMake targets.
 section: Manual
 parent: overview
 order: 20
-revision: 1
+revision: 2
 previous: quickstart
-next: vfs
+next: tracing
 ---
 
 ## Requirements {#requirements}
@@ -46,6 +46,7 @@ Pass the installation prefix through `CMAKE_PREFIX_PATH`. To link fewer modules,
 
 | CMake option | Purpose |
 | --- | --- |
+| `CYPAKYR_TRACE` | Optional [CyInsightLib instrumentation](doc:tracing), default OFF |
 | `CYPAKYR_BUILD_CLI` / `CYPAKYR_BUILD_EXAMPLES` | Build the CLI / three examples |
 | `CYPAKYR_BUILD_TESTS` / `CYPAKYR_BUILD_MEASUREMENTS` | Regression suites / performance measurements |
 | `CYPAKYR_WARNINGS_AS_ERRORS` | Treat compiler warnings as errors |

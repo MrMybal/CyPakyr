@@ -1,0 +1,25 @@
+set(prefix "${WORK}/install")
+execute_process(COMMAND "${CMAKE_COMMAND}" --install "${BINARY}" --prefix "${prefix}" --config "${CONFIG}"
+    RESULT_VARIABLE code OUTPUT_QUIET)
+if(NOT code EQUAL 0)
+    message(FATAL_ERROR "Instrumented package installation failed")
+endif()
+execute_process(COMMAND "${CMAKE_COMMAND}" -S "${SOURCE}/tests/trace_consumer" -B "${WORK}/consumer"
+    -G "${GENERATOR}" "-DCMAKE_BUILD_TYPE=${CONFIG}" "-DCMAKE_CXX_COMPILER=${COMPILER}"
+    "-DCMAKE_MAKE_PROGRAM=${MAKE_PROGRAM}" "-DCMAKE_PREFIX_PATH=${prefix};${DEPENDENCY_PREFIX}"
+    RESULT_VARIABLE code)
+if(NOT code EQUAL 0)
+    message(FATAL_ERROR "Instrumented installed consumer configuration failed")
+endif()
+execute_process(COMMAND "${CMAKE_COMMAND}" --build "${WORK}/consumer" --config "${CONFIG}" RESULT_VARIABLE code)
+if(NOT code EQUAL 0)
+    message(FATAL_ERROR "Instrumented installed consumer build failed")
+endif()
+set(executable "${WORK}/consumer/trace_consumer${EXE_SUFFIX}")
+if(NOT EXISTS "${executable}")
+    set(executable "${WORK}/consumer/${CONFIG}/trace_consumer${EXE_SUFFIX}")
+endif()
+execute_process(COMMAND "${executable}" WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE code)
+if(NOT code EQUAL 0)
+    message(FATAL_ERROR "Installed host and library did not share the same session: ${code}")
+endif()

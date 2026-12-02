@@ -36,6 +36,8 @@ Montez le contenu de base, les DLC, patchs, mods et dossiers de développement s
 - **Assets :** registre UUID, handles générationnels, dépendances, budgets mémoire, éviction LRU et rechargement atomique avec propagation aux dépendants.
 - **Changements de fichiers :** backends win32, inotify, FSEvents et polling, ainsi qu'un watcher simulé déterministe. macOS reste à valider.
 
+Activez le [suivi CyInsightLib](Documentation/Documentation.html#/fr/tracing) optionnel avec `CYPAKYR_TRACE=ON` ou `scripts/build.py --trace`. La CLI accepte `--trace capture.cytrace` ; les applications hôtes contrôlent leur session commune. Seules les sources de CyPakyr sont instrumentées. La compilation par défaut reste indépendante de ce runtime de diagnostic.
+
 ---
 
 ## Installation
@@ -84,6 +86,7 @@ CyPakyr utilise la [licence MIT](LICENSE). Copyright © 2026 MrMybal CyberAlien.
 | Bibliothèque · source | Licence · conditions | Utilisation / périmètre |
 | --- | --- | --- |
 | Bibliothèque C++ CyPakyr | [MIT](LICENSE) | Exécution principale ; aucune bibliothèque C++ tierce obligatoire |
+| [CyInsightLib 0.1.0](https://github.com/MrMybal/CyInsightLib) | [Notice MIT](third_party/licenses/CyInsightLib.txt) | Runtime partagé de diagnostic optionnel, uniquement avec `CYPAKYR_TRACE=ON` |
 | [CyDoc 0.2.0](https://github.com/MrMybal/CyDoc) | [Notice MIT](Documentation/DocData/licenses/cydoc.txt) | Génération de documentation et lecteur hors ligne distribué |
 | [Marked](https://github.com/markedjs/marked) | [Notice MIT](Documentation/DocData/licenses/marked.txt) | Compilation du Markdown pendant la génération |
 | [PrismJS](https://github.com/PrismJS/prism) | [Notice MIT](Documentation/DocData/licenses/prismjs.txt) | Coloration du code pendant la génération |

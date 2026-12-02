@@ -1,4 +1,5 @@
 // CyPakyr — Copyright (c) 2026 MrMybal CyberAlien — MIT License
+#include "Trace.h"
 #include "cypakyr/io/AsyncIoQueue.h"
 
 #include "cypakyr/core/Hash.h"
@@ -6,6 +7,15 @@
 #include <algorithm>
 
 namespace cypakyr {
+namespace {
+CYPAKYR_TRACE_COUNTER_DEFINE(traceSubmitted, "CyPakyr.IO.Submitted", "requests");
+CYPAKYR_TRACE_COUNTER_DEFINE(traceCompleted, "CyPakyr.IO.Completed", "requests");
+CYPAKYR_TRACE_COUNTER_DEFINE(traceFailed, "CyPakyr.IO.Failed", "requests");
+CYPAKYR_TRACE_COUNTER_DEFINE(traceCancelled, "CyPakyr.IO.Cancelled", "requests");
+CYPAKYR_TRACE_COUNTER_DEFINE(traceReadBytes, "CyPakyr.IO.ReadBytes", "bytes");
+CYPAKYR_TRACE_COUNTER_DEFINE(traceWrittenBytes, "CyPakyr.IO.WrittenBytes", "bytes");
+CYPAKYR_TRACE_VALUE_DEFINE(traceLatency, "CyPakyr.IO.Latency", "ms", Double);
+} // namespace
 
 // ---------------------------------------------------------------------------------------------------------
 // IoTelemetry
@@ -14,6 +24,7 @@ namespace cypakyr {
 IoTelemetry::IoTelemetry() : start_(std::chrono::steady_clock::now()) { latencies_.reserve(kLatencyWindow); }
 
 void IoTelemetry::onSubmitted() noexcept {
+    CYPAKYR_TRACE_COUNTER_ADD(traceSubmitted, 1);
     std::lock_guard lock(mutex_);
     ++counters_.submitted;
 }
@@ -29,6 +40,12 @@ void IoTelemetry::onFinished(IoPriority priority, bool ok, bool cancelled, std::
     } else {
         ++counters_.failed;
     }
+    CYPAKYR_TRACE_COUNTER_ADD(traceCompleted, ok && !cancelled ? 1 : 0);
+    CYPAKYR_TRACE_COUNTER_ADD(traceFailed, !ok && !cancelled ? 1 : 0);
+    CYPAKYR_TRACE_COUNTER_ADD(traceCancelled, cancelled ? 1 : 0);
+    CYPAKYR_TRACE_COUNTER_ADD(traceReadBytes, bytesRead);
+    CYPAKYR_TRACE_COUNTER_ADD(traceWrittenBytes, bytesWritten);
+    CYPAKYR_TRACE_VALUE_SET(traceLatency, latencyMs);
     counters_.bytesRead += bytesRead;
     counters_.bytesWritten += bytesWritten;
     counters_.busySeconds += busySeconds;
@@ -133,6 +150,7 @@ bool AsyncIoQueue::hasWorkLocked() const noexcept {
 Result<IoRequestId> AsyncIoQueue::submit(const VirtualPath& path, std::optional<ByteRange> range,
                                          std::shared_ptr<const ByteBuffer> writeData, IoPriority priority,
                                          IoCallback callback, CancelToken cancel) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.AsyncIoQueue.submit");
     if (static_cast<std::size_t>(priority) >= kIoPriorityCount) {
         return Status(ErrorCode::InvalidArgument, "invalid priority");
     }
@@ -278,6 +296,7 @@ bool AsyncIoQueue::isPaused() const {
 }
 
 void AsyncIoQueue::waitIdle() {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.AsyncIoQueue.waitIdle");
     std::unique_lock lock(mutex_);
     idleCv_.wait(lock, [&] { return pending_ == 0 && inFlight_ == 0; });
 }
@@ -288,6 +307,7 @@ bool AsyncIoQueue::waitIdleFor(std::chrono::milliseconds timeout) {
 }
 
 void AsyncIoQueue::shutdown() {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.AsyncIoQueue.shutdown");
     {
         std::lock_guard lock(mutex_);
         if (!stopping_) {
@@ -325,6 +345,7 @@ IoTelemetrySnapshot AsyncIoQueue::telemetry() const {
 }
 
 void AsyncIoQueue::workerLoop() {
+    CYPAKYR_TRACE_THREAD("CyPakyr.IO");
     for (;;) {
         std::shared_ptr<Request> request;
         {
@@ -359,6 +380,11 @@ void AsyncIoQueue::workerLoop() {
         execute(*request, result);
         const auto end = std::chrono::steady_clock::now();
         result.latencyMs = std::chrono::duration<double, std::milli>(end - request->submitted).count();
+#if CYPAKYR_TRACE_ENABLED
+        if (!result.status.ok() && result.status.code() != ErrorCode::Cancelled) {
+            CYPAKYR_TRACE_LOG(Error, "CyPakyr.IO", result.status.toString().c_str());
+        }
+#endif
         const bool cancelled = result.status.code() == ErrorCode::Cancelled;
         const bool isWrite = request->writeData != nullptr;
         telemetry_.onFinished(request->priority, result.status.ok(), cancelled,
@@ -366,6 +392,7 @@ void AsyncIoQueue::workerLoop() {
                               (result.status.ok() && isWrite) ? request->writeData->size() : 0, result.latencyMs, std::chrono::duration<double>(end - begin).count());
         if (request->callback) {
             try {
+                CYPAKYR_TRACE_SCOPE("CyPakyr.IO.Callback");
                 request->callback(result);
             } catch (...) {
                 // A throwing callback must not kill the worker; the request is still considered completed.
@@ -383,6 +410,7 @@ void AsyncIoQueue::workerLoop() {
 }
 
 void AsyncIoQueue::execute(Request& request, IoResult& result) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.AsyncIoQueue.execute");
     auto isCancelled = [&] {
         return request.cancelled.load(std::memory_order_acquire) || request.external.isCancelled();
     };

@@ -18,6 +18,8 @@ Il n'existe pas de liste publiée de tickets corrigés par version.
 
 ## Évolutions en cours après 0.1.0
 
+- Instrumentation CyInsightLib optionnelle du VFS, des archives, I/O et assets ; CLI `--trace`, sessions communes avec l’hôte et compilation par défaut sans runtime.
+
 - Manuel complet anglais/français, lecteur hors ligne CyDoc 0.2.0 et intégration à l'installation CMake.
 - Table optionnelle de hachages par page dans `.cypak` : vérification des plages, blocs et vues sans copie, avec compatibilité v1.
 - `AsyncIoQueue::writeFile` / `writeFileAsync`, écritures atomiques sur workers et télémétrie `bytesWritten`.

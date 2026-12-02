@@ -5,8 +5,8 @@ description: Résoudre des chemins portables dans les dossiers, archives, zones 
 section: Manuel
 parent: overview
 order: 30
-sourceRevision: 1
-previous: build
+sourceRevision: 2
+previous: tracing
 next: archives
 ---
 

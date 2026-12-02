@@ -1,4 +1,5 @@
 // CyPakyr — Copyright (c) 2026 MrMybal CyberAlien — MIT License
+#include "Trace.h"
 #include "cypakyr/pak/PakWriter.h"
 
 #include "../vfs/PathUtil.h"
@@ -210,6 +211,7 @@ Status PakWriter::addFileFromDisk(std::string_view relPath, const std::filesyste
 }
 
 Status PakWriter::addDirectory(const std::filesystem::path& root, std::string_view prefix) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakWriter.addDirectory");
     std::error_code ec;
     if (!std::filesystem::is_directory(root, ec)) {
         return Status(ErrorCode::NotFound, "not a directory: " + detail::utf8FromPath(root));
@@ -292,12 +294,14 @@ Result<std::pair<std::uint64_t, std::uint64_t>> PakWriter::hashOf(const InputEnt
 // ---------------------------------------------------------------------------------------------------------
 
 Result<PakPatchSummary> PakWriter::makePatchAgainst(const PakReader& base) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakWriter.makePatchAgainst");
     // Non-owning alias: `base` outlives this call.
     std::shared_ptr<const PakReader> alias(std::shared_ptr<const PakReader>(), &base);
     return makePatchAgainst(std::vector<std::shared_ptr<const PakReader>>{alias});
 }
 
 Result<PakPatchSummary> PakWriter::makePatchAgainst(const std::vector<std::shared_ptr<const PakReader>>& layers) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakWriter.makePatchAgainst");
     if (layers.empty()) {
         return Status(ErrorCode::InvalidArgument, "no base layer");
     }
@@ -357,11 +361,13 @@ Result<PakPatchSummary> PakWriter::makePatchAgainst(const std::vector<std::share
 // ---------------------------------------------------------------------------------------------------------
 
 Result<PakWriteStats> PakWriter::writeToMemory(ByteBuffer& out) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakWriter.writeToMemory");
     MemorySink sink(out);
     return writeTo(sink);
 }
 
 Result<PakWriteStats> PakWriter::writeToFile(const std::filesystem::path& path) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakWriter.writeToFile");
     std::filesystem::path tmp = path;
     tmp += ".tmp";
     std::error_code ec;
@@ -393,6 +399,7 @@ Result<PakWriteStats> PakWriter::writeToFile(const std::filesystem::path& path) 
 }
 
 Result<PakWriteStats> PakWriter::writeTo(Sink& sink) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.PakWriter.writeTo");
     if (!isPowerOfTwo(options_.dataAlignment) || options_.dataAlignment > kMaxAlignment) {
         return Status(ErrorCode::InvalidArgument, "data alignment must be a power of two <= 1 MiB");
     }

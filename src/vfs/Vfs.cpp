@@ -1,4 +1,5 @@
 // CyPakyr — Copyright (c) 2026 MrMybal CyberAlien — MIT License
+#include "Trace.h"
 #include "cypakyr/vfs/Vfs.h"
 
 #include <algorithm>
@@ -15,6 +16,7 @@ std::shared_ptr<const Vfs::MountTable> Vfs::snapshot() const {
 
 Result<MountId> Vfs::mount(const VirtualPath& mountPoint, std::shared_ptr<IMount> backend, MountPriority priority,
                            std::string name) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.Vfs.mount");
     if (!backend) {
         return Status(ErrorCode::InvalidArgument, "null mount backend");
     }
@@ -43,6 +45,7 @@ Result<MountId> Vfs::mount(const VirtualPath& mountPoint, std::shared_ptr<IMount
 
 Result<MountId> Vfs::mount(std::string_view mountPoint, std::shared_ptr<IMount> backend, MountPriority priority,
                            std::string name) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.Vfs.mount");
     auto mp = VirtualPath::parse(mountPoint);
     if (!mp) {
         return mp.status();
@@ -51,6 +54,7 @@ Result<MountId> Vfs::mount(std::string_view mountPoint, std::shared_ptr<IMount> 
 }
 
 Status Vfs::unmount(MountId id) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.Vfs.unmount");
     std::lock_guard lock(mutex_);
     auto table = std::make_shared<MountTable>(*table_);
     const auto it = std::find_if(table->begin(), table->end(), [id](const MountRecord& r) { return r.info.id == id; });
@@ -90,6 +94,7 @@ std::shared_ptr<IMount> Vfs::backend(MountId id) const {
 }
 
 Result<ResolvedFile> Vfs::resolve(const VirtualPath& path) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.Vfs.resolve");
     const auto table = snapshot();
     for (const auto& r : *table) {
         if (!path.isUnder(r.info.mountPoint)) {
@@ -116,6 +121,7 @@ Result<ResolvedFile> Vfs::resolve(const VirtualPath& path) const {
 }
 
 Result<ResolvedFile> Vfs::resolve(std::string_view path) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.Vfs.resolve");
     auto vp = VirtualPath::parse(path);
     if (!vp) {
         return vp.status();
@@ -184,6 +190,7 @@ Result<FileStat> Vfs::stat(std::string_view path) const {
 }
 
 Result<ByteBuffer> Vfs::readAll(const VirtualPath& path) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.Vfs.readAll");
     auto resolved = resolve(path);
     if (!resolved) {
         return resolved.status();
@@ -192,6 +199,7 @@ Result<ByteBuffer> Vfs::readAll(const VirtualPath& path) const {
 }
 
 Result<ByteBuffer> Vfs::readAll(std::string_view path) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.Vfs.readAll");
     auto vp = VirtualPath::parse(path);
     if (!vp) {
         return vp.status();
@@ -200,6 +208,7 @@ Result<ByteBuffer> Vfs::readAll(std::string_view path) const {
 }
 
 Result<ByteBuffer> Vfs::readRange(const VirtualPath& path, ByteRange range) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.Vfs.readRange");
     auto resolved = resolve(path);
     if (!resolved) {
         return resolved.status();
@@ -231,6 +240,7 @@ Result<ByteBuffer> Vfs::readRange(const VirtualPath& path, ByteRange range) cons
 }
 
 Result<ByteBuffer> Vfs::readRange(std::string_view path, ByteRange range) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.Vfs.readRange");
     auto vp = VirtualPath::parse(path);
     if (!vp) {
         return vp.status();
@@ -239,6 +249,7 @@ Result<ByteBuffer> Vfs::readRange(std::string_view path, ByteRange range) const 
 }
 
 Result<std::size_t> Vfs::readInto(const VirtualPath& path, std::uint64_t offset, MutableByteSpan dst) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.Vfs.readInto");
     auto resolved = resolve(path);
     if (!resolved) {
         return resolved.status();
@@ -247,6 +258,7 @@ Result<std::size_t> Vfs::readInto(const VirtualPath& path, std::uint64_t offset,
 }
 
 Result<std::vector<DirEntry>> Vfs::list(const VirtualPath& dir) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.Vfs.list");
     const auto table = snapshot();
     std::map<std::string, std::optional<DirEntry>> merged; // nullopt = hidden by a tombstone
     bool found = false;
@@ -297,6 +309,7 @@ Result<std::vector<DirEntry>> Vfs::list(const VirtualPath& dir) const {
 }
 
 Result<std::vector<DirEntry>> Vfs::list(std::string_view dir) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.Vfs.list");
     auto vp = VirtualPath::parse(dir);
     if (!vp) {
         return vp.status();
@@ -305,6 +318,7 @@ Result<std::vector<DirEntry>> Vfs::list(std::string_view dir) const {
 }
 
 Status Vfs::write(const VirtualPath& path, ByteSpan data) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.Vfs.write");
     const auto table = snapshot();
     for (const auto& r : *table) {
         if (r.backend->isWritable() && path.isUnder(r.info.mountPoint) && !(path == r.info.mountPoint)) {

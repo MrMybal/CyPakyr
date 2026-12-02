@@ -1,6 +1,17 @@
 {
   "project": "CyPakyr",
-  "policy": "zero-external-dependencies",
-  "note": "CyPakyr is pure C++20 + minimal OS APIs isolated in src/platform. Nothing is downloaded at CMake configure time.",
-  "dependencies": []
+  "policy": "zero-required-external-dependencies",
+  "note": "CyPakyr is pure C++20 + minimal OS APIs isolated in src/platform. The default build downloads nothing. Optional CYPAKYR_TRACE may fetch the pinned diagnostic runtime.",
+  "dependencies": [
+    {
+      "name": "CyInsightLib",
+      "version": "0.1.0",
+      "revision": "fc67532b4e4d4a848820e537b594ccb003ef3895",
+      "source": "https://github.com/MrMybal/CyInsightLib",
+      "license": "MIT",
+      "optional": true,
+      "enabled_by": "CYPAKYR_TRACE=ON",
+      "scope": "Shared diagnostic runtime; no dependency sources are instrumented."
+    }
+  ]
 }

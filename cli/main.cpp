@@ -1,6 +1,10 @@
 // CyPakyr — Copyright (c) 2026 MrMybal CyberAlien — MIT License
 // cypakyr_cli: pack | patch | unpack | list | verify | diff | info
 #include "cypakyr/CyPakyr.h"
+#include "Trace.h"
+#if CYPAKYR_TRACE_ENABLED
+#include <CyInsightLib/CyInsight.hpp>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -23,7 +27,8 @@ int usage() {
               << "  cypakyr_cli list   <in.cypak>\n"
               << "  cypakyr_cli verify <in.cypak>\n"
               << "  cypakyr_cli diff   <from.cypak> <to.cypak>\n"
-              << "  cypakyr_cli info   <in.cypak>\n";
+              << "  cypakyr_cli info   <in.cypak>\n"
+              << "  Add --trace <capture.cytrace> to a command (CYPAKYR_TRACE=ON builds).\n";
     return 2;
 }
 
@@ -46,6 +51,7 @@ struct Args {
     std::uint32_t align = pak::kDefaultAlignment;
     bool dedup = true;
     std::string prefix;
+    std::string traceFile;
     bool ok = true;
 };
 
@@ -66,6 +72,9 @@ Args parseArgs(int argc, char** argv, int from) {
             a.dedup = false;
         } else if (arg == "--prefix") {
             a.prefix = next();
+        } else if (arg == "--trace") {
+            a.traceFile = next();
+            if (a.traceFile.empty()) a.ok = false;
         } else if (arg == "--base") {
             a.bases.push_back(next());
         } else if (arg.size() > 2 && arg.substr(0, 2) == "--") {
@@ -255,6 +264,8 @@ int cmdInfo(const Args& a) {
     return 0;
 }
 
+int runCommand(std::string_view cmd, const Args& args);
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -266,6 +277,33 @@ int main(int argc, char** argv) {
     if (!args.ok) {
         return usage();
     }
+#if CYPAKYR_TRACE_ENABLED
+    std::unique_ptr<cyi::Session> session;
+    if (!args.traceFile.empty()) {
+        session = std::make_unique<cyi::Session>();
+        cyi::Config config;
+        config.file = args.traceFile;
+        std::string error;
+        if (!session->Start(config, error)) {
+            std::cerr << "warning: trace could not start: " << error << "\n";
+        }
+    }
+#else
+    if (!args.traceFile.empty()) {
+        return fail(Status(ErrorCode::Unsupported, "--trace requires a CYPAKYR_TRACE=ON build"));
+    }
+#endif
+    CYPAKYR_TRACE_THREAD("CyPakyr.CLI");
+    const int result = runCommand(cmd, args);
+#if CYPAKYR_TRACE_ENABLED
+    if (session) session->Stop();
+#endif
+    return result;
+}
+
+namespace {
+int runCommand(std::string_view cmd, const Args& args) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.CLI.Command");
     if (cmd == "pack") {
         return cmdPack(args);
     }
@@ -289,3 +327,5 @@ int main(int argc, char** argv) {
     }
     return usage();
 }
+
+} // namespace

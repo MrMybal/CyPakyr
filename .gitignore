@@ -11,6 +11,7 @@
 *.cypak.tmp
 CMakeUserPresets.json
 __pycache__/
+*.cytrace
 
 # Local work and documentation dependencies
 /Nouveau Text Document.txt

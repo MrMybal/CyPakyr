@@ -8,6 +8,8 @@ project(CyPakyr
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
+option(CYPAKYR_INSTALL "Install CyPakyr targets, headers and documentation" ${PROJECT_IS_TOP_LEVEL})
+include(cmake/CyPakyrTrace.cmake)
 
 option(CYPAKYR_BUILD_TESTS "Build CyPakyr unit and regression tests" OFF)
 option(CYPAKYR_BUILD_MEASUREMENTS "Build CyPakyr performance measurement suite" OFF)
@@ -28,6 +30,7 @@ endif()
 find_package(Threads REQUIRED)
 
 function(cypakyr_apply_compiler_flags TARGET_NAME)
+    cypakyr_apply_trace(${TARGET_NAME})
     target_compile_features(${TARGET_NAME} PUBLIC cxx_std_20)
     set_target_properties(${TARGET_NAME} PROPERTIES
         CXX_STANDARD 20
@@ -215,6 +218,22 @@ if(CYPAKYR_BUILD_TESTS)
         set_tests_properties(${NAME} PROPERTIES TIMEOUT 300)
     endfunction()
 
+    if(CYPAKYR_TRACE)
+        cypakyr_test(TraceRegression)
+        target_link_libraries(TraceRegression PRIVATE CyInsightLib::Trace)
+        if(CYPAKYR_INSTALL AND NOT CMAKE_CROSSCOMPILING)
+            add_test(NAME TraceInstalledConsumer COMMAND ${CMAKE_COMMAND}
+                -DBINARY=${CMAKE_CURRENT_BINARY_DIR} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/trace_package
+                -DGENERATOR=${CMAKE_GENERATOR} -DCOMPILER=${CMAKE_CXX_COMPILER}
+                -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -DCONFIG=$<CONFIG>
+                -DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX} "-DDEPENDENCY_PREFIX=${CMAKE_PREFIX_PATH}"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/TracePackage.cmake)
+        endif()
+    endif()
+    if(NOT CYPAKYR_TRACE)
+        cypakyr_test(TraceDisabled)
+    endif()
     cypakyr_test(Contracts)
     cypakyr_test(VfsAndPakRegression)
     cypakyr_test(AsyncIoRegression)
@@ -226,6 +245,14 @@ if(CYPAKYR_BUILD_TESTS)
     endif()
 
     if(CYPAKYR_BUILD_CLI)
+        set(trace_reader "")
+        if(CYPAKYR_TRACE)
+            set(trace_reader "$<TARGET_FILE:TraceRegression>")
+        endif()
+        add_test(NAME TraceCliSmoke COMMAND ${CMAKE_COMMAND}
+            -DCLI=$<TARGET_FILE:cypakyr_cli> -DTRACE_ENABLED=${CYPAKYR_TRACE}
+            -DREADER=${trace_reader} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/trace_cli_smoke
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/TraceCliSmoke.cmake)
         add_test(NAME CliSmoke
             COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:cypakyr_cli> -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cli_smoke
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/CliSmoke.cmake)
@@ -268,6 +295,7 @@ endif()
 # ---------------------------------------------------------------------------
 # Install & package export
 # ---------------------------------------------------------------------------
+if(CYPAKYR_INSTALL)
 install(TARGETS ${CYPAKYR_INSTALL_TARGETS}
     EXPORT CyPakyrTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -301,8 +329,10 @@ install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/CyPakyrConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/CyPakyr
 )
+install(FILES third_party/licenses/CyInsightLib.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/CyPakyr/licenses)
 install(FILES LICENSE README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/CyPakyr OPTIONAL)
 install(DIRECTORY Documentation/
     DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/CyPakyr/Documentation
     OPTIONAL
 )
+endif()

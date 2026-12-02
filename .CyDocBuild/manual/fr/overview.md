@@ -4,7 +4,7 @@ title: CyPakyr
 description: Fichiers, archives, streaming et assets UUID pour les applications C++20.
 section: Manuel
 order: 0
-sourceRevision: 1
+sourceRevision: 2
 previous:
 next: quickstart
 ---
@@ -26,6 +26,7 @@ L'application fournit ses chargeurs de textures, de maillages et de sons. CyPaky
 | Charger sans bloquer et annuler le travail devenu inutile | [Entrées-sorties asynchrones](doc:streaming) |
 | Charger les dépendances et recharger les fichiers modifiés | [Gestion des assets](doc:assets) |
 | Consulter les contrats publics | [Référence de l'API](doc:api), [format d'archive](doc:format) |
+| Capturer les durées CPU et métriques I/O | [Suivi CyInsightLib](doc:tracing) |
 | Diagnostiquer un échec | [Dépannage](doc:troubleshooting) |
 
 ## Circulation des données {#data-flow}

@@ -1,4 +1,5 @@
 // CyPakyr — Copyright (c) 2026 MrMybal CyberAlien — MIT License
+#include "Trace.h"
 #include "cypakyr/assets/AssetRegistry.h"
 
 #include <algorithm>
@@ -132,6 +133,7 @@ std::vector<AssetUuid> AssetRegistry::dependentsOf(const AssetUuid& uuid) const 
 }
 
 Result<std::vector<AssetUuid>> AssetRegistry::dependencyOrder(const AssetUuid& root) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.AssetRegistry.dependencyOrder");
     std::shared_lock lock(mutex_);
     if (records_.find(root) == records_.end()) {
         return Status(ErrorCode::NotFound, "unknown asset " + root.toString());
@@ -180,6 +182,7 @@ Result<std::vector<AssetUuid>> AssetRegistry::dependencyOrder(const AssetUuid& r
 }
 
 std::vector<std::vector<AssetUuid>> AssetRegistry::findCycles() const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.AssetRegistry.findCycles");
     std::shared_lock lock(mutex_);
     // Tarjan's strongly connected components; a component is cyclic if it has >1 node or a self-edge.
     std::vector<AssetUuid> nodes;
@@ -238,6 +241,7 @@ std::vector<std::vector<AssetUuid>> AssetRegistry::findCycles() const {
 
 MetaScanReport AssetRegistry::scanMeta(const Vfs& vfs, const VirtualPath& root, const IMetaCodec& codec,
                                        bool recursive) {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.AssetRegistry.scanMeta");
     MetaScanReport report;
     std::vector<VirtualPath> dirs{root};
     while (!dirs.empty()) {

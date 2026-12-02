@@ -1,4 +1,5 @@
 // CyPakyr — Copyright (c) 2026 MrMybal CyberAlien — MIT License
+#include "Trace.h"
 #include "cypakyr/assets/AssetMeta.h"
 
 namespace cypakyr {
@@ -58,6 +59,7 @@ bool isValidAssetIdentifier(std::string_view id) noexcept {
 }
 
 Result<ByteBuffer> TextMetaCodec::encode(const AssetMeta& meta) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.TextMetaCodec.encode");
     if (meta.uuid.isNil()) {
         return Status(ErrorCode::InvalidArgument, "meta uuid is nil");
     }
@@ -87,6 +89,7 @@ Result<ByteBuffer> TextMetaCodec::encode(const AssetMeta& meta) const {
 }
 
 Result<AssetMeta> TextMetaCodec::decode(ByteSpan bytes) const {
+    CYPAKYR_TRACE_SCOPE("CyPakyr.TextMetaCodec.decode");
     if (bytes.size() > kMaxSize) {
         return Status(ErrorCode::LimitExceeded, ".meta file too large");
     }
