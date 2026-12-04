@@ -1,4 +1,4 @@
-# CyPakyr 0.2.0 — Contrat de handoff pour les consommateurs
+# CyPakyr 0.2.1 — Contrat de handoff pour les consommateurs
 
 Destinataires : **Cyngine**, **CyTexyr**, **Cyprisme**, **CyPhonyr**, **CyGameSDK**.
 État : jalons 0 → 4 terminés, 100 % des tests verts (voir [Validation.md](Validation.md)).

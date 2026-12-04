@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(CyPakyr
-    VERSION 0.2.0
+    VERSION 0.2.1
     DESCRIPTION "Standalone C++20 VFS, .cypak archives, async streaming I/O, UUID asset manager and hot-reload"
     LANGUAGES CXX
 )

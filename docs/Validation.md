@@ -1,4 +1,4 @@
-# Validation de CyPakyr 0.2.0
+# Validation de CyPakyr 0.2.1
 
 Dernière campagne : 2026-11-29 — Windows 10 x64 (MSVC 19.40 et clang-cl 19.1.5, VS 2022), WSL Ubuntu 24.04
 (GCC 13.3), Meta Quest 3 (Android 14, arm64-v8a, NDK r27).
@@ -80,6 +80,40 @@ depuis son propre callback), exécuteur qui exécute dans `post()`.
 Défaut trouvé et corrigé : dans la copie du moteur, `shutdown()` appelé depuis un callback attendait les
 requêtes encore en file, que plus aucun coureur ne pouvait servir quand `workerCount` vaut 1 (ou quand
 l'exécuteur n'a qu'un fil) : blocage. Il livre maintenant lui-même ces annulations.
+
+## 0.2.1 : CySkalyr 0.12.0 (2026-12-04)
+
+CyPakyr n'inclut pas CySkalyr : il l'atteint par le paquet de CyKive, qui demande `CySkalyr 0.9` (même version
+majeure, donc 0.12 accepté). Aucun changement de code ; la version passe en 0.2.1.
+
+`python scripts/validate_cyngine.py --wsl --repeat 10 --cyinsight-source <CyInsightLib v0.1.1>`, mêmes conditions
+que pour 0.2.0, la trace active en Debug, Development et Test :
+
+| Bibliothèque | Révision |
+| --- | --- |
+| CySokl | `a2a6c2db879d62883dbf362215f814ddb6dfc73e` (0.3.1) |
+| CySkalyr | `a1414a456c77c6c38cd94f8012d2d67cb36ef8bf` (0.12.0) |
+| CyKive | `2c1022517d804381c9630a2db93916f80431790f` (0.4.1) |
+| CyFold | `0edf4c1ef0172af2d3a5d2b29e58764ec27204a7` (0.3.0) |
+| CyInsightLib (trace) | `bc844721f2c1be0d037cc506be4f7d0d921329a4` (0.1.1, étiquette `v0.1.1`) |
+
+Les révisions de CySokl, CyKive et CyFold ne sont plus celles notées pour 0.2.0 : leur historique a été réécrit,
+et chaque nouveau commit a le même arbre que l'ancien. La copie de CyFold portait une modification non commitée qui
+ne touche que le numéro de version (vers 0.3.1) et sa documentation.
+
+| Plateforme | Debug | Development | Test | Shipping | Avertissements |
+| --- | --- | --- | --- | --- | --- |
+| Windows x64 (`clang-cl`), trace active sauf Shipping | 12/12 | 12/12 | 12/12 | 12/12 | 0 |
+| Linux x64 sous WSL (`clang++`), trace active sauf Shipping | 12/12 | 12/12 | 12/12 | 12/12 | 0 |
+
+`AsyncIoRegression` et `AssetManagerRegression` relancées 10 fois par palier sans échec.
+
+Ponts contre les préfixes officiels des dépôts frères, sans `CMAKE_PREFIX_PATH` (MSVC Release, avertissements en
+erreurs) : CMake trouve `CyFold/build/install`, `CyKive/build/install`, `CySkalyr/build/install` (0.12.0) et
+`CySokl/build/install` ; 7/7 dont `BridgesRegression`.
+
+Préfixes officiels `build/install` et `build/install-linux` réinstallés en 0.2.1 par
+`python scripts/install_prefixes.py` (consommateur `CyPakyr 0.2.1 EXACT`, Debug et Release, sur chaque copie).
 
 ## 0.2.0 : dépendances mises à jour (2026-12-04)
 

@@ -92,10 +92,10 @@ Aucun.
 
 | Bibliothèque | Version | Révision validée | Nécessaire |
 |---|---|---|---|
-| CyFold | 0.3 | `64b2d241ea4f33b70d995bf375e830fccb0be4a3` (0.3.0) | pour le pont CyFold seulement |
-| CyKive | 0.4 | `a972acb23ed6dae40ebc2f9749e9ead91a0dffe6` (0.4.1) | pour le pont CyKive seulement |
-| CySokl | 0.3 (par CyKive) | `b9a4545725c749f9423e568a0be0f49d4e69491f` (0.3.1) | par CyKive ; CyPakyr ne l'inclut pas |
-| CySkalyr | 0.11 (par CyKive) | `24ba251218c2eb33ded0c35f72d2fa1ba6d750be` (0.11.1) | par CyKive ; CyPakyr ne l'inclut pas |
+| CyFold | 0.3 | `0edf4c1ef0172af2d3a5d2b29e58764ec27204a7` (0.3.0) | pour le pont CyFold seulement |
+| CyKive | 0.4 | `2c1022517d804381c9630a2db93916f80431790f` (0.4.1) | pour le pont CyKive seulement |
+| CySokl | 0.3 (par CyKive) | `a2a6c2db879d62883dbf362215f814ddb6dfc73e` (0.3.1) | par CyKive ; CyPakyr ne l'inclut pas |
+| CySkalyr | 0.12 (par CyKive, qui demande 0.9) | `a1414a456c77c6c38cd94f8012d2d67cb36ef8bf` (0.12.0) | par CyKive ; CyPakyr ne l'inclut pas |
 | CyInsightLib | 0.1.1 | `bc844721f2c1be0d037cc506be4f7d0d921329a4` (`v0.1.1`) | seulement quand `CYPAKYR_TRACE_ENABLED` vaut 1, un seul runtime partagé pour tout le processus |
 
 Le reste de CyPakyr ne dépend que de la bibliothèque standard C++ et des API du système isolées dans

@@ -4,7 +4,7 @@ title: CyPakyr
 description: Fichiers, archives, streaming et assets UUID pour les applications C++20.
 section: Manuel
 order: 0
-sourceRevision: 3
+sourceRevision: 4
 previous:
 next: quickstart
 ---
@@ -39,6 +39,6 @@ Le VFS choisit le fournisseur de plus haute priorité : dossier, mémoire, archi
 
 ## Version et licence {#version}
 
-La bibliothèque porte la version **0.2.0** ; les changements sont décrits dans le fichier `VERSION.fr.md` du dépôt. Le format majeur des archives reste **v1**. Le lecteur du manuel est généré avec **CyDoc 0.2.0**, un composant distinct.
+La bibliothèque porte la version **0.2.1** ; les changements sont décrits dans le fichier `VERSION.fr.md` du dépôt. Le format majeur des archives reste **v1**. Le lecteur du manuel est généré avec **CyDoc 0.2.0**, un composant distinct.
 
 CyPakyr utilise la licence MIT. Conservez sa licence et les notices du lecteur de documentation lors d'une redistribution. Les ponts optionnels CyFold et CyKive sont désactivés par défaut. Voir [les limites des plateformes](doc:troubleshooting#limits).

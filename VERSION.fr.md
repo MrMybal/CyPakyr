@@ -2,7 +2,7 @@
 
 ## État actuel et limites
 
-La bibliothèque porte la version **0.2.0**.
+La bibliothèque porte la version **0.2.1**.
 Le format d'archive reste **.cypak v1**. Le lecteur documentaire utilise séparément
 **CyDoc 0.2.0**. Cette distribution contient les sources à compiler.
 
@@ -15,6 +15,18 @@ Le format d'archive reste **.cypak v1**. Le lecteur documentaire utilise sépar�
 
 Les problèmes peuvent être signalés dans le [suivi GitHub](https://github.com/MrMybal/CyPakyr/issues).
 Il n'existe pas de liste publiée de tickets corrigés par version.
+
+## 0.2.1 — 4 décembre 2026
+
+Mise à jour des dépendances : aucun changement d'interface ni de comportement ; le paquet demande toujours 0.2
+(`SameMinorVersion`).
+
+- Validé avec CySkalyr 0.12.0 (`a1414a4`), que CyPakyr n'atteint qu'à travers le paquet de CyKive (CyKive
+  demande CySkalyr 0.9 et accepte 0.12). CyPakyr n'inclut aucun en-tête de CySkalyr : rien ne change dans sa
+  construction.
+- `docs/BuildManifest.md` donne les révisions actuelles. CySokl 0.3.1, CyKive 0.4.1 et CyFold 0.3.0 ont
+  maintenant de nouveaux identifiants de commit, avec les mêmes arbres que ceux notés pour 0.2.0.
+- Les préfixes officiels `build/install` et `build/install-linux` sont réinstallés en 0.2.1.
 
 ## 0.2.0 — 4 décembre 2026
 

@@ -11,7 +11,7 @@
     </td>
     <td width="300" align="right" valign="top">
       <p><sub>Licence de la bibliothèque</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>0.2.0</strong></a><br><strong>EN DÉVELOPPEMENT</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>0.2.1</strong></a><br><strong>EN DÉVELOPPEMENT</strong></p>
       <p><a href="https://github.com/MrMybal/CyPakyr/archive/refs/heads/main.zip">Télécharger les sources</a><br><sub>Backends Windows · Linux · Android</sub></p>
     </td>
   </tr>
@@ -21,7 +21,7 @@
 
 La couche autonome de fichiers et de données de Cyngine, pour les moteurs de jeu et outils de contenu en C++20. Lisez des chemins virtuels depuis des dossiers, la mémoire, des archives ou des assets d'APK Android ; planifiez le streaming et gérez les assets typés par UUID.
 
-> **EN DÉVELOPPEMENT · Bibliothèque 0.2.0**
+> **EN DÉVELOPPEMENT · Bibliothèque 0.2.1**
 >
 > Consultez les [notes de version et limites connues](VERSION.fr.md). Le format d'archive reste v1 ; la documentation utilise le lecteur distinct CyDoc 0.2.0.
 
