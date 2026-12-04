@@ -6,7 +6,7 @@ section: Reference
 parent: overview
 kind: api
 order: 80
-revision: 1
+revision: 2
 previous: assets
 next: format
 ---
@@ -46,4 +46,4 @@ Mount paths are absolute; archive entry paths are relative. A `ByteRange` contai
 
 ## Threads and ownership {#threads}
 
-VFS methods and immutable archive readers support concurrent access. Async callbacks run on workers. Asset finalization and completion polling belong on the main thread. A loader's worker decoding can run concurrently for different assets. Asset handles use reference counting; `get()` returns an immutable shared snapshot. See [the asset lifecycle](doc:assets#handles) before releasing managers or implementing GPU cleanup.
+VFS methods and immutable archive readers support concurrent access. Async callbacks run on threads of the I/O queue's executor (its own `ThreadIoExecutor`, or the host's `IIoExecutor`: then CyPakyr starts no thread). File watchers have no thread; `poll()` collects their events. Asset finalization and completion polling belong on the main thread. A loader's worker decoding can run concurrently for different assets. Asset handles use reference counting; `get()` returns an immutable shared snapshot. See [the asset lifecycle](doc:assets#handles) before releasing managers or implementing GPU cleanup.

@@ -5,7 +5,7 @@ description: Compile the C++20 library and consume its installed CMake targets.
 section: Manual
 parent: overview
 order: 20
-revision: 2
+revision: 3
 previous: quickstart
 next: tracing
 ---
@@ -36,7 +36,7 @@ Installation includes headers, libraries, CMake files and the generated `Documen
 ## Consume the package {#consume}
 
 ```cmake
-find_package(CyPakyr 0.1 CONFIG REQUIRED)
+find_package(CyPakyr 0.2 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE CyPakyr::CyPakyr)
 ```
 
@@ -53,7 +53,10 @@ Pass the installation prefix through `CMAKE_PREFIX_PATH`. To link fewer modules,
 | `CYPAKYR_SANITIZE_ADDRESS` / `CYPAKYR_SANITIZE_THREAD` | Supported compiler's sanitizer configuration |
 | `CYPAKYR_ENABLE_CYFOLD` | Optional CyFold compression bridge |
 | `CYPAKYR_ENABLE_CYKIVE` | Optional CyKive binary metadata bridge |
+| `CYPAKYR_CYNGINE_STRICT` / `CYPAKYR_CYNGINE_TIER` | Cyngine's compiler options / one of its build tiers (`Debug`, `Development`, `Test`, `Shipping`); Clang only |
 
-Both bridges default to `OFF`. Enable them only when their CMake packages are available; provide installation prefixes through `CMAKE_PREFIX_PATH`. They are independent of CyDoc and the manual reader.
+`python scripts/validate_cyngine.py` builds CySokl, CySkalyr, CyKive, CyFold and CyPakyr with the Cyngine engine's pinned Clang toolchain in all four tiers and runs every suite (`--wsl` adds Linux, `--cyinsight-source` enables tracing). It needs a prepared CyngineCore checkout next to CyPakyr.
+
+Both bridges default to `OFF`. Enable them only when their CMake packages are available; provide installation prefixes through `CMAKE_PREFIX_PATH`. Without it, CMake looks in the official prefix of the sibling checkouts (`../CyKive`, `../CyFold`, and `../CySkalyr`, `../CySokl` for CyKive's package) that matches the platform: `build/install` on Windows, `build/install-linux` on Linux, `build/install-android-<abi>` on Android. They are independent of CyDoc and the manual reader.
 
 For Android, run `python scripts/build_android.py --help` for NDK, ABI and API-level arguments. `AndroidApkMount` uses the application's `AAssetManager`. Keep `.cypak` assets uncompressed in the APK for direct file-descriptor reads; otherwise the asset stream fallback is used.

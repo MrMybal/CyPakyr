@@ -6,7 +6,7 @@ section: Référence
 parent: overview
 kind: api
 order: 80
-sourceRevision: 1
+sourceRevision: 2
 previous: assets
 next: format
 ---
@@ -46,4 +46,4 @@ Les chemins de montage sont absolus ; ceux des entrées d'archive sont relatifs.
 
 ## Threads et propriété {#threads}
 
-Les méthodes du VFS et les lecteurs d'archives immuables permettent les accès concurrents. Les callbacks asynchrones s'exécutent sur les workers. La finalisation des assets et le traitement des complétions appartiennent au thread principal. Le décodage d'un chargeur peut s'exécuter simultanément pour plusieurs assets. Les handles comptent les références ; `get()` renvoie un instantané partagé immuable. Consultez [le cycle de vie des assets](doc:assets#handles) avant de libérer les gestionnaires ou d'implémenter le nettoyage GPU.
+Les méthodes du VFS et les lecteurs d'archives immuables permettent les accès concurrents. Les callbacks asynchrones s'exécutent sur les threads de l'exécuteur de la file d'E/S (son propre `ThreadIoExecutor`, ou l'`IIoExecutor` de l'hôte : CyPakyr ne démarre alors aucun thread). Les surveillances de fichiers n'ont pas de thread ; `poll()` ramasse leurs événements. La finalisation des assets et le traitement des complétions appartiennent au thread principal. Le décodage d'un chargeur peut s'exécuter simultanément pour plusieurs assets. Les handles comptent les références ; `get()` renvoie un instantané partagé immuable. Consultez [le cycle de vie des assets](doc:assets#handles) avant de libérer les gestionnaires ou d'implémenter le nettoyage GPU.

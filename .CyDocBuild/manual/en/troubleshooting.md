@@ -5,7 +5,7 @@ description: Diagnose mounting, archive, streaming, asset and platform problems.
 section: Manual
 parent: overview
 order: 100
-revision: 1
+revision: 2
 previous: format
 next:
 ---
@@ -40,6 +40,6 @@ For `find_package` errors, point `CMAKE_PREFIX_PATH` at the installation prefix,
 
 ## Platform and format limits {#limits}
 
-The macOS FSEvents backend has not been validated on a macOS host in the recorded project campaign. Linux Clang outside Android also has no recorded campaign; Windows clang-cl and the Android NDK are separate targets. Android APK access requires Android's native asset manager and appropriate packaging.
+The macOS FSEvents backend has not been validated on a macOS host in the recorded project campaign. Linux Clang is validated with the Cyngine engine's Clang 23.1.7 under WSL (Ubuntu 24.04), not yet on a native Linux host; Windows clang-cl and the Android NDK are separate targets. Android APK access requires Android's native asset manager and appropriate packaging.
 
 Built-in archives use `StoredRaw`; additional compression needs matching codecs. No encryption, cryptographic signature, partial write API, texture decoder, mesh decoder or GPU backend is supplied. Immutable mounted archives must not be modified in place. The library version, archive format version and CyDoc reader version are separate contracts.

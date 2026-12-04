@@ -19,6 +19,7 @@
 
 #include "cypakyr/io/AsyncIoQueue.h"
 #include "cypakyr/io/CancelToken.h"
+#include "cypakyr/io/IoExecutor.h"
 #include "cypakyr/io/IoTelemetry.h"
 
 #include "cypakyr/assets/AssetHandle.h"

@@ -5,7 +5,7 @@ description: Diagnostiquer les problèmes de montage, d'archive, de streaming, d
 section: Manuel
 parent: overview
 order: 100
-sourceRevision: 1
+sourceRevision: 2
 previous: format
 next:
 ---
@@ -40,6 +40,6 @@ Pour une erreur de `find_package`, pointez `CMAKE_PREFIX_PATH` vers le préfixe 
 
 ## Limites des plateformes et formats {#limits}
 
-Le backend FSEvents de macOS n'a pas été validé sur une machine macOS dans la campagne enregistrée du projet. Clang sous Linux hors Android ne dispose pas non plus de campagne enregistrée ; clang-cl sous Windows et le NDK Android sont des cibles distinctes. L'accès aux APK nécessite le gestionnaire natif d'assets Android et un paquetage approprié.
+Le backend FSEvents de macOS n'a pas été validé sur une machine macOS dans la campagne enregistrée du projet. Clang sous Linux est validé avec le Clang 23.1.7 du moteur Cyngine sous WSL (Ubuntu 24.04), pas encore sur une machine Linux native ; clang-cl sous Windows et le NDK Android sont des cibles distinctes. L'accès aux APK nécessite le gestionnaire natif d'assets Android et un paquetage approprié.
 
 Les archives intégrées utilisent `StoredRaw` ; les autres compressions demandent des codecs correspondants. Aucun chiffrement, signature cryptographique, écriture partielle, décodeur de textures, décodeur de maillages ou backend GPU n'est fourni. Les archives montées immuables ne doivent pas être modifiées sur place. La version de bibliothèque, celle du format d'archive et celle du lecteur CyDoc sont des contrats distincts.

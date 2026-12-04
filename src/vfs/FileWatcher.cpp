@@ -7,8 +7,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <condition_variable>
-#include <thread>
 
 namespace cypakyr {
 
@@ -131,20 +129,12 @@ std::vector<std::filesystem::path> MockFileWatcher::watchedDirectories() const {
 
 namespace {
 
+// No thread of its own: poll() scans the roots when `pollInterval` has passed since the last scan, on the
+// thread that calls it.
 class PollingFileWatcher final : public IFileWatcher {
 public:
-    explicit PollingFileWatcher(FileWatcherConfig config) : config_(config), debouncer_(config.debounce) {
-        thread_ = std::thread([this] { run(); });
-    }
-
-    ~PollingFileWatcher() override {
-        {
-            std::lock_guard lock(mutex_);
-            stop_ = true;
-        }
-        cv_.notify_all();
-        thread_.join();
-    }
+    explicit PollingFileWatcher(FileWatcherConfig config)
+        : config_(config), debouncer_(config.debounce), lastScan_(FileChangeDebouncer::Clock::now()) {}
 
     std::string_view backendName() const noexcept override { return "polling"; }
 
@@ -168,7 +158,15 @@ public:
     }
 
     std::size_t poll(std::vector<FileChangeEvent>& out) override {
-        return debouncer_.collect(out, FileChangeDebouncer::Clock::now());
+        const auto now = FileChangeDebouncer::Clock::now();
+        {
+            std::lock_guard lock(mutex_);
+            if (now - lastScan_ >= config_.pollInterval) {
+                lastScan_ = now;
+                scanRootsLocked(now);
+            }
+        }
+        return debouncer_.collect(out, now);
     }
 
 private:
@@ -209,51 +207,32 @@ private:
         return snap;
     }
 
-    void run() {
-        std::unique_lock lock(mutex_);
-        while (!stop_) {
-            cv_.wait_for(lock, config_.pollInterval, [&] { return stop_; });
-            if (stop_) {
-                break;
-            }
-            auto roots = std::move(roots_);
-            roots_.clear();
-            lock.unlock();
-            const auto now = FileChangeDebouncer::Clock::now();
-            for (auto& root : roots) {
-                Snapshot fresh = scan(root);
-                for (const auto& [path, stamp] : fresh) {
-                    auto old = root.snapshot.find(path);
-                    if (old == root.snapshot.end()) {
-                        debouncer_.push(path, FileChangeKind::Added, now);
-                    } else if (!(old->second == stamp)) {
-                        debouncer_.push(path, FileChangeKind::Modified, now);
-                    }
+    void scanRootsLocked(FileChangeDebouncer::Clock::time_point now) {
+        for (auto& root : roots_) {
+            Snapshot fresh = scan(root);
+            for (const auto& [path, stamp] : fresh) {
+                auto old = root.snapshot.find(path);
+                if (old == root.snapshot.end()) {
+                    debouncer_.push(path, FileChangeKind::Added, now);
+                } else if (!(old->second == stamp)) {
+                    debouncer_.push(path, FileChangeKind::Modified, now);
                 }
-                for (const auto& [path, stamp] : root.snapshot) {
-                    (void)stamp;
-                    if (fresh.find(path) == fresh.end()) {
-                        debouncer_.push(path, FileChangeKind::Removed, now);
-                    }
+            }
+            for (const auto& [path, stamp] : root.snapshot) {
+                (void)stamp;
+                if (fresh.find(path) == fresh.end()) {
+                    debouncer_.push(path, FileChangeKind::Removed, now);
                 }
-                root.snapshot = std::move(fresh);
             }
-            lock.lock();
-            // Keep roots added meanwhile (watch() during a scan).
-            for (auto& r : roots_) {
-                roots.push_back(std::move(r));
-            }
-            roots_ = std::move(roots);
+            root.snapshot = std::move(fresh);
         }
     }
 
     FileWatcherConfig config_;
     FileChangeDebouncer debouncer_;
     std::mutex mutex_;
-    std::condition_variable cv_;
     std::vector<Root> roots_;
-    bool stop_ = false;
-    std::thread thread_;
+    FileChangeDebouncer::Clock::time_point lastScan_;
 };
 
 } // namespace

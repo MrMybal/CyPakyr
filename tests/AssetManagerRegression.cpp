@@ -98,7 +98,7 @@ struct Fixture {
         (void)vfs->mount("/game", mem, MountPriorities::Base, "mem");
         AsyncIoQueueConfig cfg;
         cfg.workerCount = workers;
-        io = std::make_shared<AsyncIoQueue>(vfs, cfg);
+        io = std::make_shared<AsyncIoQueue>(vfs, cypakyr::test::executor(), cfg);
         manager = std::make_unique<AssetManager>(vfs, io, registry, config);
         (void)manager->registerLoader<TextAsset>(loader);
         (void)manager->registerLoader<MeshAsset>(std::make_shared<MeshLoader>());
@@ -728,6 +728,7 @@ void testHandlesAndShutdown(TestContext& ctx) {
 
 int main() {
     TestContext ctx;
+    TestIo testIo; // the suites' queues run on its threads
     testMetaCodec(ctx);
     testRegistryGraph(ctx);
     testDependencyGraphLoading(ctx);

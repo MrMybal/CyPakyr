@@ -34,7 +34,7 @@ struct FileChangeEvent {
 struct FileWatcherConfig {
     /// A path is reported once it stayed quiet for this long (editors write files in several bursts).
     std::chrono::milliseconds debounce{100};
-    /// Scan period of the portable polling backend.
+    /// Scan period of the portable polling backend (the scan happens inside poll()).
     std::chrono::milliseconds pollInterval{200};
 };
 
@@ -65,7 +65,9 @@ private:
 };
 
 /// Watches native directories for hot-reload. Events are pulled with `poll()` (non-blocking), typically once per
-/// frame from the main thread; backends collect OS notifications on their own thread.
+/// frame from the main thread. No backend has a thread of its own: the system queues the notifications and
+/// poll() collects them (the polling backend scans its roots inside poll()). Nothing is reported outside
+/// poll(), and the latency is one poll() call.
 class IFileWatcher {
 public:
     virtual ~IFileWatcher() = default;

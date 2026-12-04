@@ -2,12 +2,12 @@
 
 ## État actuel et limites
 
-La bibliothèque porte la version **0.1.0**, avec les évolutions en cours ci-dessous.
+La bibliothèque porte la version **0.2.0**.
 Le format d'archive reste **.cypak v1**. Le lecteur documentaire utilise séparément
 **CyDoc 0.2.0**. Cette distribution contient les sources à compiler.
 
 - Le backend FSEvents de macOS reste à valider sur une machine macOS.
-- Clang sous Linux hors Android n'a pas de campagne enregistrée dans le projet.
+- Clang sous Linux est validé avec le Clang 23.1.7 de Cyngine sous WSL (Ubuntu 24.04) ; pas encore sur une machine Linux native.
 - Les codecs CyFold et les métadonnées CyKive nécessitent leurs ponts optionnels, désactivés par défaut.
 - XXH64 détecte la corruption ; les archives ne proposent ni chiffrement ni signature cryptographique.
 - Aucun décodeur de textures, de maillages ou de sons ni backend GPU n'est fourni.
@@ -16,7 +16,33 @@ Le format d'archive reste **.cypak v1**. Le lecteur documentaire utilise sépar�
 Les problèmes peuvent être signalés dans le [suivi GitHub](https://github.com/MrMybal/CyPakyr/issues).
 Il n'existe pas de liste publiée de tickets corrigés par version.
 
-## Évolutions en cours après 0.1.0
+## 0.2.0 — 4 décembre 2026
+
+Ajouts d'interface (`IIoExecutor`, constructeur d'`AsyncIoQueue` qui prend un exécuteur, `writeFile`, hachages
+par page) : version mineure 0.2.0. Le code écrit pour 0.1 compile sans changement ; le paquet demande 0.2
+(`SameMinorVersion`).
+
+- `AsyncIoQueue` ne possède plus de thread : son travail passe par un `IIoExecutor` (`cypakyr/io/IoExecutor.h`,
+  une opération : remettre un travail). Une requête par travail, au plus `workerCount` à la fois, état partagé
+  avec le travail en cours : une file détruite pendant qu'un coureur se termine ne touche rien de libéré.
+  `AsyncIoQueue(vfs, executor, config)` ne démarre aucun thread ; `AsyncIoQueue(vfs, config)` garde le
+  comportement précédent avec un `ThreadIoExecutor` de `workerCount` threads. `shutdown()` appelé depuis un
+  callback livre lui-même les annulations restantes et n'attend jamais son propre thread.
+- Surveillances de fichiers sans thread (win32, inotify, balayage) : le système range les notifications et
+  `poll()` les ramasse ; le balayage a lieu dans `poll()`. Sous Linux, les racines sur un système de fichiers
+  qu'inotify ne voit pas (disques Windows sous WSL, NFS, SMB, FUSE) sont détectées par `statfs()` et balayées.
+- `PakCompressorRegistry::defaultRegistry()` rend un registre neuf à chaque appel : rien n'est gardé jusqu'à la fin.
+- `CYPAKYR_TRACE_ENABLED` suit `CYINSIGHTLIB_ENABLED` quand il n'est pas défini ; la trace optionnelle épingle CyInsightLib
+  0.1.1 (étiquette `v0.1.1`, `bc84472`) et un paquet installé doit être en 0.1.1. Correction : une construction
+  tracée sous Clang avec `-Wpedantic -Werror` n'échoue plus sur le `__COUNTER__` des macros de CyInsightLib
+  (extension C2y pour Clang 23) : les cibles de CyPakyr reçoivent `-Wno-c2y-extensions` quand le compilateur le connaît.
+- Conditions de construction de Cyngine : `CYPAKYR_CYNGINE_STRICT`, `CYPAKYR_CYNGINE_TIER`, aucune contraction
+  flottante sous Clang, `scripts/validate_cyngine.py` (quatre paliers, Windows et Linux, deux ponts),
+  `docs/BuildManifest.md`. Validé avec CySokl 0.3.1, CySkalyr 0.11.1, CyKive 0.4.1 et CyFold 0.3.0.
+- Préfixes officiels : `scripts/install_prefixes.py` installe `build/install` (Windows) et `build/install-linux`
+  en passant par une copie vérifiée. Avec un pont, CyKive / CyFold (et CySkalyr / CySokl pour le paquet de CyKive)
+  sont cherchés dans le préfixe frère de la plateforme : `build/install`, `build/install-linux` ou
+  `build/install-android-<abi>`. `scripts/validate.py` installe dans `build/validate-install`.
 
 - Instrumentation CyInsightLib optionnelle du VFS, des archives, I/O et assets ; CLI `--trace`, sessions communes avec l’hôte et compilation par défaut sans runtime.
 

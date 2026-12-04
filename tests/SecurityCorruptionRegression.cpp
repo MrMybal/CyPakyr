@@ -482,7 +482,7 @@ void testCorruptionThroughStreaming(TestContext& ctx) {
     tmp.writeFile("flipped.cypak", std::string(pak.begin(), pak.end()));
     auto vfs = std::make_shared<Vfs>();
     CHECK(vfs->mount("/", PakArchiveMount::open(path, openOptions()).value(), 0).ok());
-    AsyncIoQueue queue(vfs);
+    AsyncIoQueue queue(vfs, cypakyr::test::executor());
     auto whole = queue.readFileAsync(VirtualPath::parse("/dddd/small.txt").value())->take();
     CHECK_EQ(whole.status.code(), ErrorCode::ChecksumMismatch);
     CHECK(whole.data.empty());
@@ -499,6 +499,7 @@ void testCorruptionThroughStreaming(TestContext& ctx) {
 
 int main() {
     TestContext ctx;
+    TestIo testIo; // the suites' queues run on its threads
     testValidBaseline(ctx);
     testTruncation(ctx);
     testBitFlips(ctx);

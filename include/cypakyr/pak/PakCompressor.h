@@ -53,7 +53,7 @@ public:
     Status add(std::shared_ptr<const IPakCompressor> compressor);
     [[nodiscard]] const IPakCompressor* find(std::uint32_t id) const noexcept;
 
-    /// Process-wide immutable registry with only StoredRaw.
+    /// An immutable registry with only StoredRaw (a new one per call: nothing is kept until exit).
     [[nodiscard]] static std::shared_ptr<const PakCompressorRegistry> defaultRegistry();
 
 private:

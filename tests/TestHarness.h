@@ -34,6 +34,26 @@ struct TestContext {
     }
 };
 
+/// The executor the suites give their I/O queues, as a host does (Cyngine gives its task pool's background
+/// threads; its copy of this header gives exactly that). Here: a ThreadIoExecutor owned by the suite's main.
+/// Eight threads: the largest number of reads a suite asks to run at the same time.
+struct TestIo {
+    TestIo() { current() = this; }
+    ~TestIo() { current() = nullptr; }
+    TestIo(const TestIo&) = delete;
+    TestIo& operator=(const TestIo&) = delete;
+
+    [[nodiscard]] static TestIo*& current() noexcept {
+        static TestIo* instance = nullptr;
+        return instance;
+    }
+
+    ThreadIoExecutor io{8};
+};
+
+/// The executor of the running suite (a TestIo must live in main).
+[[nodiscard]] inline IIoExecutor& executor() noexcept { return TestIo::current()->io; }
+
 /// Self-deleting temporary directory (unique per test run).
 class TempDir {
 public:

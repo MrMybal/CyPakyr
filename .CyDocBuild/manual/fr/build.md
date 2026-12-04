@@ -5,7 +5,7 @@ description: Compiler la bibliothèque C++20 et utiliser les cibles CMake instal
 section: Manuel
 parent: overview
 order: 20
-sourceRevision: 2
+sourceRevision: 3
 previous: quickstart
 next: tracing
 ---
@@ -36,7 +36,7 @@ L'installation inclut les en-têtes, bibliothèques, fichiers CMake et le dossie
 ## Consommer le paquet {#consume}
 
 ```cmake
-find_package(CyPakyr 0.1 CONFIG REQUIRED)
+find_package(CyPakyr 0.2 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE CyPakyr::CyPakyr)
 ```
 
@@ -53,7 +53,10 @@ Transmettez le préfixe d'installation par `CMAKE_PREFIX_PATH`. Pour lier moins 
 | `CYPAKYR_SANITIZE_ADDRESS` / `CYPAKYR_SANITIZE_THREAD` | Configuration de sanitiseur prise en charge par le compilateur |
 | `CYPAKYR_ENABLE_CYFOLD` | Pont optionnel de compression CyFold |
 | `CYPAKYR_ENABLE_CYKIVE` | Pont optionnel de métadonnées binaires CyKive |
+| `CYPAKYR_CYNGINE_STRICT` / `CYPAKYR_CYNGINE_TIER` | Options de compilation de Cyngine / l'un de ses paliers (`Debug`, `Development`, `Test`, `Shipping`) ; Clang seulement |
 
-Les deux ponts sont désactivés par défaut (`OFF`). Activez-les lorsque leurs paquets CMake sont disponibles ; fournissez leurs préfixes d'installation par `CMAKE_PREFIX_PATH`. Ils sont indépendants de CyDoc et du lecteur du manuel.
+`python scripts/validate_cyngine.py` compile CySokl, CySkalyr, CyKive, CyFold et CyPakyr avec la chaîne Clang épinglée par le moteur Cyngine dans les quatre paliers et lance toutes les suites (`--wsl` ajoute Linux, `--cyinsight-source` active la trace). Il demande une copie préparée de CyngineCore à côté de CyPakyr.
+
+Les deux ponts sont désactivés par défaut (`OFF`). Activez-les lorsque leurs paquets CMake sont disponibles ; fournissez leurs préfixes d'installation par `CMAKE_PREFIX_PATH`. Sinon, CMake cherche dans le préfixe officiel des dépôts frères (`../CyKive`, `../CyFold`, et `../CySkalyr`, `../CySokl` pour le paquet de CyKive) qui correspond à la plateforme : `build/install` sous Windows, `build/install-linux` sous Linux, `build/install-android-<abi>` sous Android. Ils sont indépendants de CyDoc et du lecteur du manuel.
 
 Pour Android, lancez `python scripts/build_android.py --help` pour les arguments de NDK, d'ABI et de niveau d'API. `AndroidApkMount` utilise l'`AAssetManager` de l'application. Conservez les assets `.cypak` non compressés dans l'APK pour les lectures directes sur descripteur de fichier ; sinon, le flux d'asset de repli est utilisé.

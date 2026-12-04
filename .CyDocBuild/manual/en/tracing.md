@@ -5,7 +5,7 @@ description: Capture CyPakyr timings, I/O metrics and errors in the application'
 section: Manual
 parent: build
 order: 25
-revision: 1
+revision: 2
 previous: build
 next: vfs
 ---
@@ -18,7 +18,7 @@ The optional `CYPAKYR_TRACE` switch instruments CyPakyr's implementation, includ
 python scripts/build.py --build-dir build/trace --config RelWithDebInfo --cli --trace
 ```
 
-The equivalent CMake option is `-DCYPAKYR_TRACE=ON`. CMake first reuses a host-provided `CyInsightLib::CyInsightLib` target, then looks for an installed CyInsightLib 0.1.0 package. Otherwise it fetches revision `fc67532b4e4d4a848820e537b594ccb003ef3895` from the private GitHub repository, using your normal Git credential manager. No credentials belong in CMake files or URLs.
+The equivalent CMake option is `-DCYPAKYR_TRACE=ON`. CMake first reuses a host-provided `CyInsightLib::CyInsightLib` target, then looks for an installed CyInsightLib 0.1.1 package. Otherwise it fetches tag `v0.1.1` (revision `bc844721f2c1be0d037cc506be4f7d0d921329a4`) from the public GitHub repository. With `FETCHCONTENT_FULLY_DISCONNECTED=ON` nothing is downloaded: provide the package or set `FETCHCONTENT_SOURCE_DIR_CYINSIGHTLIB` to a local copy.
 
 For offline builds, provide the common package through `CMAKE_PREFIX_PATH`, or set `FETCHCONTENT_SOURCE_DIR_CYINSIGHTLIB` to a checkout of that revision. `CYPAKYR_TRACE_FETCH=OFF` requires an existing target/package. Fetched runtimes are shared, with dependency tests/examples disabled. Their package is installed once alongside an instrumented standalone CyPakyr installation. When embedded through `add_subdirectory`, CyPakyr installation defaults to off; use `CYPAKYR_INSTALL=ON` only when arranging the corresponding dependency exports as well.
 

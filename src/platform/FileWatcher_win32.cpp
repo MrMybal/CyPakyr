@@ -1,5 +1,10 @@
 // CyPakyr — Copyright (c) 2026 MrMybal CyberAlien — MIT License
-// Windows backend: ReadDirectoryChangesW with overlapped I/O, one service thread per watched directory.
+// Windows backend: ReadDirectoryChangesW with overlapped I/O.
+//
+// No thread of its own: the overlapped read is armed on the directory handle, the system records the changes
+// in its own buffer for that handle, and poll() collects whatever read has completed, then arms the next one.
+// A burst larger than the buffer between two poll() calls is reported as an Overflow, which makes consumers
+// rescan the root.
 #if defined(_WIN32)
 
 #include "FileWatcherBackends.h"
@@ -12,7 +17,6 @@
 #endif
 #include <windows.h>
 
-#include <thread>
 #include <vector>
 
 namespace cypakyr::detail {
@@ -40,8 +44,7 @@ public:
             return Status(ErrorCode::IoError, "cannot open directory for watching");
         }
         w->ioEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        w->stopEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (w->ioEvent == nullptr || w->stopEvent == nullptr) {
+        if (w->ioEvent == nullptr) {
             w->closeHandles();
             return Status(ErrorCode::IoError, "CreateEvent failed");
         }
@@ -52,8 +55,6 @@ public:
             w->closeHandles();
             return Status(ErrorCode::IoError, "ReadDirectoryChangesW failed");
         }
-        Watch* raw = w.get();
-        w->thread = std::thread([this, raw] { run(*raw); });
         std::lock_guard lock(mutex_);
         watches_.push_back(std::move(w));
         return Status::success();
@@ -66,15 +67,22 @@ public:
             watches.swap(watches_);
         }
         for (auto& w : watches) {
-            ::SetEvent(w->stopEvent);
-            if (w->thread.joinable()) {
-                w->thread.join();
+            if (w->armed) {
+                DWORD bytes = 0;
+                ::CancelIoEx(w->handle, &w->ov);
+                ::GetOverlappedResult(w->handle, &w->ov, &bytes, TRUE); // wait for the cancellation to finish
             }
             w->closeHandles();
         }
     }
 
     std::size_t poll(std::vector<FileChangeEvent>& out) override {
+        {
+            std::lock_guard lock(mutex_);
+            for (auto& w : watches_) {
+                collectCompleted(*w);
+            }
+        }
         return debouncer_.collect(out, FileChangeDebouncer::Clock::now());
     }
 
@@ -82,12 +90,11 @@ private:
     struct Watch {
         std::filesystem::path dir;
         bool recursive = true;
+        bool armed = false; ///< a read is in progress on `handle`
         HANDLE handle = INVALID_HANDLE_VALUE;
         HANDLE ioEvent = nullptr;
-        HANDLE stopEvent = nullptr;
         OVERLAPPED ov{};
         std::vector<DWORD> buffer; // DWORD-aligned as required by ReadDirectoryChangesW
-        std::thread thread;
 
         void closeHandles() {
             if (handle != INVALID_HANDLE_VALUE) {
@@ -97,10 +104,6 @@ private:
             if (ioEvent != nullptr) {
                 ::CloseHandle(ioEvent);
                 ioEvent = nullptr;
-            }
-            if (stopEvent != nullptr) {
-                ::CloseHandle(stopEvent);
-                stopEvent = nullptr;
             }
         }
     };
@@ -112,22 +115,19 @@ private:
         w.ov = OVERLAPPED{};
         w.ov.hEvent = w.ioEvent;
         ::ResetEvent(w.ioEvent);
-        return ::ReadDirectoryChangesW(w.handle, w.buffer.data(), static_cast<DWORD>(w.buffer.size() * sizeof(DWORD)),
-                                       w.recursive ? TRUE : FALSE, kFilter, nullptr, &w.ov, nullptr) != FALSE;
+        w.armed = ::ReadDirectoryChangesW(w.handle, w.buffer.data(),
+                                          static_cast<DWORD>(w.buffer.size() * sizeof(DWORD)),
+                                          w.recursive ? TRUE : FALSE, kFilter, nullptr, &w.ov, nullptr) != FALSE;
+        return w.armed;
     }
 
-    void run(Watch& w) {
-        for (;;) {
-            HANDLE handles[2] = {w.ioEvent, w.stopEvent};
-            const DWORD wait = ::WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+    /// Takes every read that has completed on `w`, without waiting.
+    void collectCompleted(Watch& w) {
+        while (w.armed && ::WaitForSingleObject(w.ioEvent, 0) == WAIT_OBJECT_0) {
             DWORD bytes = 0;
-            if (wait != WAIT_OBJECT_0) {
-                ::CancelIoEx(w.handle, &w.ov);
-                ::GetOverlappedResult(w.handle, &w.ov, &bytes, TRUE); // wait for the cancellation to finish
-                return;
-            }
             if (!::GetOverlappedResult(w.handle, &w.ov, &bytes, FALSE)) {
                 if (::GetLastError() != ERROR_NOTIFY_ENUM_DIR) {
+                    w.armed = false; // the directory is gone: nothing more will come from it
                     return;
                 }
                 bytes = 0; // the system could not record the changes: same as an overflow

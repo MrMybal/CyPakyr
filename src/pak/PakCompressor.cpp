@@ -47,8 +47,10 @@ const IPakCompressor* PakCompressorRegistry::find(std::uint32_t id) const noexce
 }
 
 std::shared_ptr<const PakCompressorRegistry> PakCompressorRegistry::defaultRegistry() {
-    static const auto registry = std::make_shared<const PakCompressorRegistry>();
-    return registry;
+    // Not a function static: that kept its allocations until the process ended, which a host counting
+    // what is still allocated at exit reports as a leak. A registry holding StoredRaw alone is two small
+    // allocations: each caller gets its own.
+    return std::make_shared<const PakCompressorRegistry>();
 }
 
 } // namespace cypakyr

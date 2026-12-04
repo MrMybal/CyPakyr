@@ -1,4 +1,4 @@
-# Validation de CyPakyr 0.1.0
+# Validation de CyPakyr 0.2.0
 
 Dernière campagne : 2026-11-29 — Windows 10 x64 (MSVC 19.40 et clang-cl 19.1.5, VS 2022), WSL Ubuntu 24.04
 (GCC 13.3), Meta Quest 3 (Android 14, arm64-v8a, NDK r27).
@@ -43,6 +43,78 @@ Défauts trouvés et corrigés pendant les campagnes :
   après `watch()` pouvait être perdue ; elle est maintenant armée dans `watch()`.
 * `LocalDirMount::write` utilisait un nom temporaire fixe ⇒ deux écrivains concurrents (écritures asynchrones) se
   seraient écrasés ; nom unique par écriture, et les fichiers temporaires en cours ne sont jamais listés.
+
+## Campagne dans les conditions de Cyngine (2026-12-04)
+
+`python scripts/validate_cyngine.py --repeat 15` (et `--wsl` pour Linux) : Clang 23.1.7, CMake 4.5.1 et Ninja
+1.13.2 du moteur, son fichier de chaîne, `CYPAKYR_CYNGINE_TIER` (options strictes du moteur, `/WX` ou
+`-Werror`, aucune contraction flottante), les deux ponts compilés (`CYPAKYR_HAS_CYFOLD`, `CYPAKYR_HAS_CYKIVE`),
+l'outil en ligne de commande, les exemples et la suite de mesures (compilée, non chronométrée). Dépendances
+compilées dans chaque palier avec la même chaîne :
+
+| Bibliothèque | Révision |
+| --- | --- |
+| CySokl | `2648905ac0d0e5c8a8139c1c43a048971232db11` (0.3.0) |
+| CySkalyr | `b4f0ab17dd084d68ef076300d04953c19e4a944f` (0.11.0) |
+| CyKive | `027eb99b39337570a0b7fad6d93e4e948e4e924e` (0.4.0) |
+| CyFold | `684c92b30f1fce8757ce271ab6df06241049a609` (0.2.0) |
+| CyInsightLib (trace) | `3f8c9f4273372006e6fb051f60b3a90e4671e704` (0.1.0) |
+
+| Plateforme | Debug | Development | Test | Shipping | Avertissements |
+| --- | --- | --- | --- | --- | --- |
+| Windows x64 (`clang-cl`) | 12/12 | 12/12 | 12/12 | 12/12 | 0 |
+| Linux x64 sous WSL Ubuntu 24.04 (`clang++`) | 12/12 | 12/12 | 12/12 | 12/12 | 0 |
+| Windows x64, trace CyInsightLib active | 12/12 | 12/12 | 12/12 | (trace coupée) | 0 |
+
+Avec la trace, `TraceRegression` et `TraceCliSmoke` remplacent `TraceDisabled` ; `TraceInstalledConsumer` n'est pas
+enregistré avec un fichier de chaîne (compilation croisée pour CMake). Dans chaque palier, `AsyncIoRegression` et `AssetManagerRegression` ont été relancées 15 fois de suite sans échec.
+Sous WSL, le dossier de construction est sur le disque Windows (`/mnt/d`, 9p) : le cas de surveillance dans le
+dossier de travail y passe par le repli par balayage détecté automatiquement.
+
+Nouveaux cas de `AsyncIoRegression` : file autonome (exécuteur possédé, ordre des priorités, destruction avec
+travail en attente), exécuteur de l'hôte (aucune requête hors de son fil, une requête par travail remis), file
+détruite pendant que l'exécuteur garde encore le travail d'un coureur (l'état partagé survit puis est libéré),
+`shutdown()` depuis un callback (avec un seul coureur, avec deux callbacks simultanés, et destruction de la file
+depuis son propre callback), exécuteur qui exécute dans `post()`.
+
+Défaut trouvé et corrigé : dans la copie du moteur, `shutdown()` appelé depuis un callback attendait les
+requêtes encore en file, que plus aucun coureur ne pouvait servir quand `workerCount` vaut 1 (ou quand
+l'exécuteur n'a qu'un fil) : blocage. Il livre maintenant lui-même ces annulations.
+
+## 0.2.0 : dépendances mises à jour (2026-12-04)
+
+`python scripts/validate_cyngine.py --repeat 10 --cyinsight-source <CyInsightLib v0.1.1>` sous Windows et sous
+Linux (WSL), mêmes conditions que la campagne précédente, la trace active en Debug, Development et Test :
+
+| Bibliothèque | Révision |
+| --- | --- |
+| CySokl | `b9a4545725c749f9423e568a0be0f49d4e69491f` (0.3.1) |
+| CySkalyr | `24ba251218c2eb33ded0c35f72d2fa1ba6d750be` (0.11.1) |
+| CyKive | `a972acb23ed6dae40ebc2f9749e9ead91a0dffe6` (0.4.1) |
+| CyFold | `64b2d241ea4f33b70d995bf375e830fccb0be4a3` (0.3.0) |
+| CyInsightLib (trace) | `bc844721f2c1be0d037cc506be4f7d0d921329a4` (0.1.1, étiquette `v0.1.1`) |
+
+| Plateforme | Debug | Development | Test | Shipping | Avertissements |
+| --- | --- | --- | --- | --- | --- |
+| Windows x64 (`clang-cl`), trace active sauf Shipping | 12/12 | 12/12 | 12/12 | 12/12 | 0 |
+| Linux x64 sous WSL (`clang++`), trace active sauf Shipping | 12/12 | 12/12 | 12/12 | 12/12 | 0 |
+
+`AsyncIoRegression` et `AssetManagerRegression` relancées 10 fois par palier sans échec.
+
+Défaut trouvé et corrigé : sous Linux, la trace ne compilait pas avec les options du moteur. Clang 23 signale le
+`__COUNTER__` des macros de CyInsightLib comme une extension C2y sous `-Wpedantic`, et `-Werror` en fait une
+erreur (la campagne précédente n'avait activé la trace que sous Windows, où `clang-cl` en `/W4` ne le signale
+pas). Les cibles de CyPakyr reçoivent `-Wno-c2y-extensions`, après `-Wpedantic`, quand la trace est active et
+que le compilateur connaît l'avertissement.
+
+Préfixes officiels réinstallés par `python scripts/install_prefixes.py` : `build/install` (Windows, MSVC) et
+`build/install-linux` (Linux, GCC), Debug et Release. Le paquet de chaque préfixe est d'abord installé dans une
+copie, où un consommateur qui demande `CyPakyr 0.2.0 EXACT` est compilé avec les avertissements en erreurs et
+exécuté dans les deux configurations, puis la copie est recopiée sur le préfixe.
+
+Ponts contre les préfixes officiels des dépôts frères, sans `CMAKE_PREFIX_PATH` (MSVC Release, avertissements en
+erreurs) : CMake trouve `CyFold/build/install` (0.3.0), `CyKive/build/install` (0.4.1) et, pour le paquet de CyKive,
+`CySkalyr/build/install` et `CySokl/build/install` ; 7/7 dont `BridgesRegression`.
 
 ## Mesures (MSVC Release, informatif)
 

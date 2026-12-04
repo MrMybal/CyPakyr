@@ -1,4 +1,4 @@
-# CyPakyr 0.1.0 — Contrat de handoff pour les consommateurs
+# CyPakyr 0.2.0 — Contrat de handoff pour les consommateurs
 
 Destinataires : **Cyngine**, **CyTexyr**, **Cyprisme**, **CyPhonyr**, **CyGameSDK**.
 État : jalons 0 → 4 terminés, 100 % des tests verts (voir [Validation.md](Validation.md)).
@@ -6,7 +6,7 @@ Destinataires : **Cyngine**, **CyTexyr**, **Cyprisme**, **CyPhonyr**, **CyGameSD
 ## 1. Intégration CMake
 
 ```cmake
-find_package(CyPakyr 0.1 CONFIG REQUIRED)        # CMAKE_PREFIX_PATH=<CyPakyr>/build/install
+find_package(CyPakyr 0.2 CONFIG REQUIRED)        # CMAKE_PREFIX_PATH=<CyPakyr>/build/install (Linux : build/install-linux)
 target_link_libraries(my_target PRIVATE CyPakyr::CyPakyr)   # ou CyPakyr::Vfs / ::Packer / ::Assets
 ```
 
@@ -22,8 +22,16 @@ target_link_libraries(my_target PRIVATE CyPakyr::CyPakyr)   # ou CyPakyr::Vfs / 
 * Un seul en-tête suffit : `#include <cypakyr/CyPakyr.h>` (ou les en-têtes fins sous `cypakyr/`).
 * Ponts optionnels, **OFF par défaut** : `-DCYPAKYR_ENABLE_CYFOLD=ON` (`CyPakyr::CyFoldBridge`, codecs de blocs
   CyFold.Fast `0x100` / CyFold.Balanced `0x101`) et `-DCYPAKYR_ENABLE_CYKIVE=ON` (`CyPakyr::CyKiveBridge`,
-  `CyKiveMetaCodec`). Ils cherchent les dépôts frères `../CyFold` et `../CyKive` (installations locales) ; testés
-  contre les installations actuelles de `CyFold` et `CyKive`.
+  `CyKiveMetaCodec`). Sans `CMAKE_PREFIX_PATH`, ils cherchent le préfixe officiel de la plateforme dans les dépôts
+  frères `../CyFold` et `../CyKive` (et `../CySkalyr`, `../CySokl` pour le paquet de CyKive) : `build/install`
+  (Windows), `build/install-linux` (Linux) ou `build/install-android-<abi>` ; testés contre les révisions listées
+  dans [BuildManifest.md](BuildManifest.md).
+* Préfixes officiels de CyPakyr : `build/install` (Windows, MSVC) et `build/install-linux` (Linux, GCC), Debug et
+  Release côte à côte, sans pont ni trace, réinstallés par `python scripts/install_prefixes.py` (copie vérifiée par
+  un consommateur qui demande la version exacte, puis recopiée fichier par fichier ; rien n'est supprimé).
+* **Fils** : `AsyncIoQueue(vfs, executor, config)` passe tout son travail à l'`IIoExecutor` de l'hôte et ne crée
+  aucun thread ; `AsyncIoQueue(vfs, config)` possède un `ThreadIoExecutor` de `workerCount` threads. Les
+  surveillances de fichiers n'ont pas de thread : leurs événements arrivent par `poll()`.
 
 ## 2. Règles communes (tous les consommateurs)
 
@@ -58,7 +66,8 @@ for (auto& mod : mods)    vfs->mount("/game", LocalDirMount::create(mod).value()
 if (editor)               vfs->mount("/game", LocalDirMount::create(projectContent, {true}).value(),
                                      MountPriorities::DevLocal, "dev");
 
-auto io = std::make_shared<AsyncIoQueue>(vfs, AsyncIoQueueConfig{.workerCount = 4});
+// L'exécuteur du moteur (fils de fond de son pool) : CyPakyr ne crée aucun thread.
+auto io = std::make_shared<AsyncIoQueue>(vfs, engineIoExecutor, AsyncIoQueueConfig{.workerCount = 4});
 auto registry = std::make_shared<AssetRegistry>();
 registry->scanMeta(*vfs, VirtualPath::parse("/game").value(), TextMetaCodec{});
 AssetManager assets(vfs, io, registry);
@@ -68,7 +77,8 @@ if (editor) { auto w = std::shared_ptr<IFileWatcher>(createFileWatcher()); w->wa
 ```
 
 * Boucle : `assets.pollCompleted(std::chrono::milliseconds(2));` puis lecture des handles.
-* Arrêt : détruire l'`AssetManager` **avant** l'`AsyncIoQueue` (il annule ses lectures et attend ses callbacks).
+* Arrêt : détruire l'`AssetManager` **avant** l'`AsyncIoQueue` (il annule ses lectures et attend ses callbacks),
+  et l'`AsyncIoQueue` avant son exécuteur, depuis un thread qui n'est pas l'un de ceux de l'exécuteur.
 * Patchs successifs : donner des priorités croissantes (`Patch`, `Patch + 1`, …) ; les tombstones d'un patch
   masquent les fichiers supprimés des couches inférieures.
 * Serveur dédié : `CyPakyr::Vfs` seul suffit (pas d'AssetManager nécessaire).
@@ -149,7 +159,7 @@ if (editor) { auto w = std::shared_ptr<IFileWatcher>(createFileWatcher()); w->wa
 | --- | --- |
 | Backend `fsevents` (macOS) | écrit, **non compilé ni exécuté ici** (pas de machine macOS) — à valider sur macOS |
 | Android | NDK r27, arm64-v8a, `-Werror` ; 5 suites + APK de test `AndroidApkMount` (vrai `AAssetManager`, `.cypak` lue en place dans l'APK) verts sur Meta Quest 3 (Android 14) |
-| Clang Linux (hors Android) | non testé : aucun Clang dans la distribution WSL (rien installé) ; Clang est couvert par `clang-cl` (Windows) et le NDK (Android) |
+| Clang Linux (hors Android) | validé avec le Clang 23.1.7 de Cyngine sous WSL (Ubuntu 24.04, `scripts/validate_cyngine.py --wsl`) ; pas encore sur une machine Linux native |
 | Hot-reload des dépendants | rechargés en cascade (`reloadDependents`, défaut ON) |
 | Débordement des watchers | événement `Overflow` ⇒ rescan par empreinte des sources (assets) ; les `.meta` ne sont pas rescannés sur overflow (relancer `scanMeta`) |
 | Écritures asynchrones | `AsyncIoQueue::writeFile` (écriture complète atomique, pas d'écriture partielle par plage) |

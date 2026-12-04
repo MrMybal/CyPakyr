@@ -5,7 +5,7 @@ find_dependency(Threads)
 
 set(CyPakyr_TRACE @CYPAKYR_TRACE@)
 if(CyPakyr_TRACE AND NOT TARGET CyInsightLib::CyInsightLib)
-    find_dependency(CyInsightLib 0.1.0 CONFIG)
+    find_dependency(CyInsightLib 0.1.1 CONFIG)
 endif()
 
 set(CyPakyr_ENABLE_CYFOLD @CYPAKYR_ENABLE_CYFOLD@)

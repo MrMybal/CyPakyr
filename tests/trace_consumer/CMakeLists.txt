@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 project(CyPakyrTraceConsumer LANGUAGES CXX)
-find_package(CyPakyr 0.1 CONFIG REQUIRED)
+find_package(CyPakyr 0.2 CONFIG REQUIRED)
 if(NOT CyPakyr_TRACE)
     message(FATAL_ERROR "Expected an instrumented package")
 endif()

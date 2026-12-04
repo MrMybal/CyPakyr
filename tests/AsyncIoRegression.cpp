@@ -1,9 +1,14 @@
 // CyPakyr — Copyright (c) 2026 MrMybal CyberAlien — MIT License
-// Jalon 2: AsyncIoQueue priorities, cancellation, concurrent ReadRange, stress; FileWatcher debounce + backends.
+// Jalon 2: AsyncIoQueue priorities, cancellation, concurrent ReadRange, stress, executors and lifetimes;
+// FileWatcher debounce + backends.
 #include "TestHarness.h"
 
+#include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <fstream>
 #include <mutex>
 #include <thread>
 
@@ -52,7 +57,7 @@ void testPriorityOrder(TestContext& ctx) {
     AsyncIoQueueConfig cfg;
     cfg.workerCount = 1;
     cfg.startPaused = true;
-    AsyncIoQueue queue(vfs, cfg);
+    AsyncIoQueue queue(vfs, cypakyr::test::executor(), cfg);
     std::mutex m;
     std::vector<std::pair<int, int>> order; // (priority, sequence)
     for (int i = 0; i < 40; ++i) {
@@ -94,7 +99,7 @@ void testCancellation(TestContext& ctx) {
     cfg.workerCount = 2;
     cfg.chunkSize = 4096;
     cfg.startPaused = true;
-    AsyncIoQueue queue(vfs, cfg);
+    AsyncIoQueue queue(vfs, cypakyr::test::executor(), cfg);
 
     // 1. Token cancelled before execution.
     auto token = CancelToken::create();
@@ -161,7 +166,7 @@ void testConcurrentRanges(TestContext& ctx) {
 
     AsyncIoQueueConfig cfg;
     cfg.workerCount = 8;
-    AsyncIoQueue queue(vfs, cfg);
+    AsyncIoQueue queue(vfs, cypakyr::test::executor(), cfg);
     std::atomic<int> mismatches{0};
     std::atomic<int> done{0};
     std::vector<std::thread> producers;
@@ -212,7 +217,7 @@ void testErrorsBackpressureAndShutdown(TestContext& ctx) {
     CHECK(mem->addFile("a.bin", "abcdef").ok());
     CHECK(vfs->mount("/", mem, 0).ok());
     {
-        AsyncIoQueue queue(vfs);
+        AsyncIoQueue queue(vfs, cypakyr::test::executor());
         CHECK_EQ(queue.readFileAsync(vp("/missing.bin"))->take().status.code(), ErrorCode::NotFound);
         CHECK_EQ(queue.readRangeAsync(vp("/a.bin"), ByteRange{4, 3})->take().status.code(), ErrorCode::InvalidArgument);
         auto ok = queue.readRangeAsync(vp("/a.bin"), ByteRange{2, 3})->take();
@@ -227,7 +232,7 @@ void testErrorsBackpressureAndShutdown(TestContext& ctx) {
         AsyncIoQueueConfig cfg;
         cfg.maxPending = 3;
         cfg.startPaused = true;
-        AsyncIoQueue queue(vfs, cfg);
+        AsyncIoQueue queue(vfs, cypakyr::test::executor(), cfg);
         std::atomic<int> cancelled{0};
         auto cb = [&](IoResult& r) {
             if (r.status.code() == ErrorCode::Cancelled) {
@@ -257,7 +262,7 @@ void testStressMixed(TestContext& ctx) {
     AsyncIoQueueConfig cfg;
     cfg.workerCount = 6;
     cfg.chunkSize = 4096;
-    AsyncIoQueue queue(vfs, cfg);
+    AsyncIoQueue queue(vfs, cypakyr::test::executor(), cfg);
     std::atomic<int> completions{0};
     std::atomic<int> wrong{0};
     std::vector<CancelToken> tokens;
@@ -300,7 +305,7 @@ void testAsyncWrites(TestContext& ctx) {
                      MountPriorities::DevLocal).ok());
     AsyncIoQueueConfig cfg;
     cfg.workerCount = 4;
-    AsyncIoQueue queue(vfs, cfg);
+    AsyncIoQueue queue(vfs, cypakyr::test::executor(), cfg);
 
     auto w = queue.writeFileAsync(vp("/save/slot0.sav"), toBytes("new save"), IoPriority::High)->take();
     CHECK(w.status.ok());
@@ -340,7 +345,7 @@ void testAsyncWrites(TestContext& ctx) {
         AsyncIoQueueConfig one;
         one.workerCount = 1;
         one.startPaused = true;
-        AsyncIoQueue serial(vfs, one);
+        AsyncIoQueue serial(vfs, cypakyr::test::executor(), one);
         auto token = CancelToken::create();
         auto cancelled = serial.writeFileAsync(vp("/save/never.sav"), toBytes("x"), IoPriority::Normal, token);
         token.cancel();
@@ -355,7 +360,7 @@ void testAsyncWrites(TestContext& ctx) {
     }
     auto ro = std::make_shared<Vfs>();
     CHECK(ro->mount("/", base, 0).ok());
-    AsyncIoQueue roQueue(ro);
+    AsyncIoQueue roQueue(ro, cypakyr::test::executor());
     CHECK_EQ(roQueue.writeFileAsync(vp("/x.bin"), toBytes("x"))->take().status.code(), ErrorCode::Unsupported);
     const auto t = queue.telemetry();
     CHECK(t.bytesWritten >= 8u + 200u * 1000u);
@@ -456,10 +461,325 @@ void testRealWatcher(TestContext& ctx, std::unique_ptr<IFileWatcher> w) {
     std::cout << "  watcher backend '" << w->backendName() << "' OK\n";
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// Executors: who runs the queue's work.
+// ---------------------------------------------------------------------------------------------------------
+
+/// Host-like executor: one thread of its own, records every post, keeps each piece of work alive for a while
+/// after running it (as a pool that destroys its task objects late). The queue's state must survive that.
+class LingeringExecutor final : public IIoExecutor {
+public:
+    explicit LingeringExecutor(std::chrono::milliseconds linger) : linger_(linger) {
+        thread_ = std::thread([this] { run(); });
+    }
+    ~LingeringExecutor() override {
+        {
+            std::lock_guard lock(mutex_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        thread_.join();
+    }
+    void post(std::function<void()> work, IoPriority) override {
+        posts.fetch_add(1);
+        {
+            std::lock_guard lock(mutex_);
+            work_.push_back(std::move(work));
+        }
+        cv_.notify_all();
+    }
+    void drain() {
+        std::unique_lock lock(mutex_);
+        drained_.wait(lock, [&] { return work_.empty() && !busy_; });
+    }
+    [[nodiscard]] std::thread::id threadId() const { return thread_.get_id(); }
+    std::atomic<int> posts{0};
+
+private:
+    void run() {
+        std::unique_lock lock(mutex_);
+        for (;;) {
+            cv_.wait(lock, [&] { return stop_ || !work_.empty(); });
+            if (work_.empty()) {
+                return;
+            }
+            auto work = std::move(work_.front());
+            work_.pop_front();
+            busy_ = true;
+            lock.unlock();
+            work();
+            std::this_thread::sleep_for(linger_);
+            work = nullptr; // what the work captured dies only now
+            lock.lock();
+            busy_ = false;
+            drained_.notify_all();
+        }
+    }
+
+    std::chrono::milliseconds linger_;
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::condition_variable drained_;
+    std::deque<std::function<void()>> work_;
+    bool busy_ = false;
+    bool stop_ = false;
+    std::thread thread_;
+};
+
+/// Runs the work inside post(), on the submitting thread (allowed by the IIoExecutor contract).
+class InlineExecutor final : public IIoExecutor {
+public:
+    void post(std::function<void()> work, IoPriority) override {
+        posts.fetch_add(1);
+        work();
+    }
+    std::atomic<int> posts{0};
+};
+
+void testStandaloneQueue(TestContext& ctx) {
+    // Without an executor the queue owns a ThreadIoExecutor of workerCount threads.
+    auto vfs = std::make_shared<Vfs>();
+    auto mem = std::make_shared<MemoryMount>();
+    CHECK(mem->addFile("f.bin", "standalone").ok());
+    CHECK(vfs->mount("/", mem, 0).ok());
+    AsyncIoQueueConfig cfg;
+    cfg.workerCount = 1;
+    cfg.startPaused = true;
+    {
+        AsyncIoQueue queue(vfs, cfg);
+        CHECK_EQ(queue.workerCount(), 1u);
+        std::mutex m;
+        std::vector<int> order;
+        for (int i = 0; i < 12; ++i) {
+            CHECK(queue.readFile(vp("/f.bin"), static_cast<IoPriority>(3 - (i % 4)), [&, i](IoResult& r) {
+                std::lock_guard lock(m);
+                if (r.status.ok() && toString(r.data) == "standalone") {
+                    order.push_back(3 - (i % 4));
+                }
+            }).ok());
+        }
+        queue.resume();
+        queue.waitIdle();
+        CHECK_EQ(order.size(), 12u);
+        CHECK(std::is_sorted(order.begin(), order.end()));
+        CHECK(queue.readFileAsync(vp("/f.bin"))->take().status.ok());
+    }
+    {
+        // Destroyed with work queued: every request completes (Cancelled) before the owned threads go.
+        cfg.workerCount = 3;
+        std::atomic<int> cancelled{0};
+        {
+            AsyncIoQueue queue(vfs, cfg);
+            for (int i = 0; i < 20; ++i) {
+                CHECK(queue.readFile(vp("/f.bin"), IoPriority::Normal, [&](IoResult& r) {
+                    cancelled.fetch_add(r.status.code() == ErrorCode::Cancelled ? 1 : 0);
+                }).ok());
+            }
+        }
+        CHECK_EQ(cancelled.load(), 20);
+    }
+    {
+        // ThreadIoExecutor alone: runs everything posted, most urgent first, then joins.
+        std::atomic<int> ran{0};
+        {
+            ThreadIoExecutor executor(2);
+            CHECK_EQ(executor.threadCount(), 2u);
+            for (int i = 0; i < 100; ++i) {
+                executor.post([&] { ran.fetch_add(1); }, static_cast<IoPriority>(i % 4));
+            }
+        }
+        CHECK_EQ(ran.load(), 100);
+    }
+}
+
+void testHostExecutor(TestContext& ctx) {
+    // With a host executor, every request runs on the host's thread: the queue starts none.
+    auto vfs = std::make_shared<Vfs>();
+    auto mem = std::make_shared<MemoryMount>();
+    for (int i = 0; i < 16; ++i) {
+        CHECK(mem->addFile("f" + std::to_string(i), pattern(500, static_cast<std::uint32_t>(i))).ok());
+    }
+    CHECK(vfs->mount("/", mem, 0).ok());
+    LingeringExecutor host(0ms);
+    AsyncIoQueueConfig cfg;
+    cfg.workerCount = 4;
+    AsyncIoQueue queue(vfs, host, cfg);
+    std::atomic<int> offThread{0};
+    std::atomic<int> good{0};
+    for (int i = 0; i < 16; ++i) {
+        CHECK(queue.readFile(vp("/f" + std::to_string(i)), IoPriority::Normal, [&, i](IoResult& r) {
+            offThread.fetch_add(std::this_thread::get_id() != host.threadId() ? 1 : 0);
+            good.fetch_add(r.status.ok() && r.data == pattern(500, static_cast<std::uint32_t>(i)) ? 1 : 0);
+        }).ok());
+    }
+    queue.waitIdle();
+    CHECK_EQ(good.load(), 16);
+    CHECK_EQ(offThread.load(), 0);
+    // One request per piece of work: a runner hands itself over again after each request.
+    CHECK(host.posts.load() >= 16);
+}
+
+void testQueueDestroyedWhileRunnerEnds(TestContext& ctx) {
+    // The executor keeps the runner's work object (and what it holds) alive after the queue is gone: the
+    // queue's state is shared with the runners, so nothing freed is touched, and it is released afterwards.
+    LingeringExecutor host(300ms);
+    std::weak_ptr<Vfs> weakVfs;
+    std::atomic<int> completions{0};
+    {
+        auto vfs = std::make_shared<Vfs>();
+        auto mem = std::make_shared<MemoryMount>();
+        CHECK(mem->addFile("a.bin", "abc").ok());
+        CHECK(vfs->mount("/", mem, 0).ok());
+        weakVfs = vfs;
+        AsyncIoQueue queue(std::move(vfs), host);
+        CHECK(queue.readFile(vp("/a.bin"), IoPriority::Normal, [&](IoResult& r) {
+            completions.fetch_add(r.status.ok() ? 1 : 0);
+        }).ok());
+        CHECK(queue.readFileAsync(vp("/a.bin"))->take().status.ok());
+    } // destroyed while the executor still holds the last runner's work
+    CHECK_EQ(completions.load(), 1);
+    CHECK(!weakVfs.expired()); // still held by the queue state the runner shares
+    host.drain();
+    CHECK(weakVfs.expired()); // released once the runner's work is gone
+}
+
+void testShutdownFromCallback(TestContext& ctx) {
+    // shutdown() called from a completion callback cancels the rest and does not wait for itself.
+    auto vfs = std::make_shared<Vfs>();
+    auto mem = std::make_shared<MemoryMount>();
+    CHECK(mem->addFile("a.bin", "abc").ok());
+    CHECK(vfs->mount("/", mem, 0).ok());
+    for (IIoExecutor* host : {static_cast<IIoExecutor*>(&cypakyr::test::executor()), static_cast<IIoExecutor*>(nullptr)}) {
+        AsyncIoQueueConfig cfg;
+        cfg.workerCount = 1;
+        cfg.startPaused = true;
+        auto queue = host != nullptr ? std::make_unique<AsyncIoQueue>(vfs, *host, cfg)
+                                     : std::make_unique<AsyncIoQueue>(vfs, cfg);
+        std::atomic<int> ok{0};
+        std::atomic<int> cancelled{0};
+        std::atomic<bool> shutdownReturned{false};
+        CHECK(queue->readFile(vp("/a.bin"), IoPriority::Critical, [&](IoResult& r) {
+            ok.fetch_add(r.status.ok() ? 1 : 0);
+            queue->shutdown();
+            shutdownReturned.store(true);
+        }).ok());
+        for (int i = 0; i < 5; ++i) {
+            CHECK(queue->readFile(vp("/a.bin"), IoPriority::Background, [&](IoResult& r) {
+                cancelled.fetch_add(r.status.code() == ErrorCode::Cancelled ? 1 : 0);
+            }).ok());
+        }
+        queue->resume();
+        CHECK(queue->waitIdleFor(10s));
+        CHECK(shutdownReturned.load());
+        CHECK_EQ(ok.load(), 1);
+        CHECK_EQ(cancelled.load(), 5);
+        CHECK_EQ(queue->readFile(vp("/a.bin"), IoPriority::Normal, nullptr).code(), ErrorCode::Cancelled);
+        queue.reset();
+    }
+    {
+        // Two callbacks, in flight at the same time on two threads, both shut the queue down: neither waits
+        // for the other.
+        AsyncIoQueueConfig cfg;
+        cfg.workerCount = 2;
+        cfg.startPaused = true;
+        AsyncIoQueue queue(vfs, cypakyr::test::executor(), cfg);
+        std::atomic<int> arrived{0};
+        std::atomic<int> returned{0};
+        auto both = [&](IoResult&) {
+            arrived.fetch_add(1);
+            const auto deadline = std::chrono::steady_clock::now() + 5s;
+            while (arrived.load() < 2 && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::yield();
+            }
+            queue.shutdown();
+            returned.fetch_add(1);
+        };
+        CHECK(queue.readFile(vp("/a.bin"), IoPriority::Normal, both).ok());
+        CHECK(queue.readFile(vp("/a.bin"), IoPriority::Normal, both).ok());
+        queue.resume();
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
+        while (returned.load() < 2 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(1ms);
+        }
+        CHECK_EQ(arrived.load(), 2);
+        CHECK_EQ(returned.load(), 2);
+    }
+    {
+        // The queue destroyed from its own completion callback (standalone: the owned thread is detached).
+        auto queue = std::make_unique<AsyncIoQueue>(vfs);
+        std::mutex m;
+        std::condition_variable cv;
+        bool destroyed = false;
+        CHECK(queue->readFile(vp("/a.bin"), IoPriority::Normal, [&](IoResult&) {
+            queue.reset();
+            std::lock_guard lock(m);
+            destroyed = true;
+            cv.notify_all();
+        }).ok());
+        std::unique_lock lock(m);
+        CHECK(cv.wait_for(lock, 10s, [&] { return destroyed; }));
+    }
+}
+
+void testInlineExecutor(TestContext& ctx) {
+    // post() may run the work before it returns: the queue never calls it with its lock held.
+    auto vfs = std::make_shared<Vfs>();
+    auto mem = std::make_shared<MemoryMount>();
+    CHECK(mem->addFile("a.bin", "inline").ok());
+    CHECK(vfs->mount("/", mem, 0).ok());
+    InlineExecutor host;
+    AsyncIoQueue queue(vfs, host);
+    int done = 0;
+    for (int i = 0; i < 3; ++i) {
+        CHECK(queue.readFile(vp("/a.bin"), IoPriority::Normal, [&](IoResult& r) {
+            done += r.status.ok() && toString(r.data) == "inline" ? 1 : 0;
+            if (done == 1) {
+                // Submitting from inside a callback that runs inside post().
+                CHECK(queue.readFile(vp("/a.bin"), IoPriority::High, [&](IoResult& inner) {
+                    done += inner.status.ok() ? 10 : 0;
+                }).ok());
+            }
+        }).ok());
+    }
+    CHECK_EQ(done, 13); // everything ran before readFile returned
+    CHECK_EQ(queue.pendingCount(), 0u);
+    queue.pause();
+    auto later = queue.readFileAsync(vp("/a.bin"));
+    CHECK(!later->ready()); // paused: nothing is posted
+    queue.resume();
+    CHECK(later->ready() && later->take().status.ok());
+}
+
+/// Linux: roots on file systems whose changes inotify does not see (WSL's view of Windows drives, network
+/// and FUSE file systems) are scanned instead. Watching a directory in the working directory exercises it
+/// when the build tree sits on such a file system (a Windows drive seen from WSL).
+void testWatcherInWorkingDirectory(TestContext& ctx) {
+    std::error_code ec;
+    const auto base = std::filesystem::current_path(ec) /
+                      ("cypakyr_watch_cwd_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(base, ec);
+    if (ec) {
+        std::cout << "  watcher in working directory: skipped (not writable)\n";
+        return;
+    }
+    {
+        auto w = createFileWatcher(FileWatcherConfig{50ms, 100ms});
+        CHECK(w->watch(base, true).ok());
+        std::vector<FileChangeEvent> seen;
+        {
+            std::ofstream(base / "made.txt") << "x";
+        }
+        CHECK(waitForEvent(*w, base / "made.txt", FileChangeKind::Added, seen));
+        w->unwatchAll();
+    }
+    std::filesystem::remove_all(base, ec);
+}
+
 } // namespace
 
 int main() {
     TestContext ctx;
+    TestIo testIo; // the suites' queues run on its threads
     testPriorityOrder(ctx);
     testCancellation(ctx);
     testConcurrentRanges(ctx);
@@ -469,5 +789,11 @@ int main() {
     testDebouncerAndMock(ctx);
     testRealWatcher(ctx, createFileWatcher(FileWatcherConfig{50ms, 100ms}));
     testRealWatcher(ctx, createPollingFileWatcher(FileWatcherConfig{50ms, 100ms}));
+    testWatcherInWorkingDirectory(ctx);
+    testStandaloneQueue(ctx);
+    testHostExecutor(ctx);
+    testQueueDestroyedWhileRunnerEnds(ctx);
+    testShutdownFromCallback(ctx);
+    testInlineExecutor(ctx);
     return ctx.summary("AsyncIoRegression");
 }

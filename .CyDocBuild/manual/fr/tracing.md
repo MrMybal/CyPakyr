@@ -5,7 +5,7 @@ description: Capturer les durées, métriques I/O et erreurs de CyPakyr dans la 
 section: Manuel
 parent: build
 order: 25
-sourceRevision: 1
+sourceRevision: 2
 previous: build
 next: vfs
 ---
@@ -18,7 +18,7 @@ L'option `CYPAKYR_TRACE` instrumente l'implémentation de CyPakyr, CLI comprise,
 python scripts/build.py --build-dir build/trace --config RelWithDebInfo --cli --trace
 ```
 
-L'option CMake équivalente est `-DCYPAKYR_TRACE=ON`. CMake réutilise d'abord une cible `CyInsightLib::CyInsightLib` fournie par l'hôte, puis cherche un paquet CyInsightLib 0.1.0 installé. Sinon, il récupère la révision `fc67532b4e4d4a848820e537b594ccb003ef3895` du dépôt GitHub privé avec le gestionnaire d'identifiants Git habituel. Aucun identifiant ne doit apparaître dans les fichiers CMake ou les URL.
+L'option CMake équivalente est `-DCYPAKYR_TRACE=ON`. CMake réutilise d'abord une cible `CyInsightLib::CyInsightLib` fournie par l'hôte, puis cherche un paquet CyInsightLib 0.1.1 installé. Sinon, il récupère l'étiquette `v0.1.1` (révision `bc844721f2c1be0d037cc506be4f7d0d921329a4`) du dépôt GitHub public. Avec `FETCHCONTENT_FULLY_DISCONNECTED=ON`, rien n'est téléchargé : fournissez le paquet ou indiquez une copie locale par `FETCHCONTENT_SOURCE_DIR_CYINSIGHTLIB`.
 
 Pour compiler hors ligne, fournissez le paquet commun par `CMAKE_PREFIX_PATH`, ou définissez `FETCHCONTENT_SOURCE_DIR_CYINSIGHTLIB` vers une copie de cette révision. `CYPAKYR_TRACE_FETCH=OFF` exige une cible ou un paquet existant. Le runtime récupéré est partagé ; ses tests et exemples sont désactivés. Son paquet est installé une seule fois avec une installation autonome instrumentée de CyPakyr. Avec `add_subdirectory`, l'installation de CyPakyr est désactivée par défaut ; utilisez `CYPAKYR_INSTALL=ON` uniquement si les exports correspondants de la dépendance sont aussi prévus.
 

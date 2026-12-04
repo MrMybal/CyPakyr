@@ -4,7 +4,7 @@ option(CYPAKYR_TRACE_FETCH "Fetch pinned CyInsightLib if no common target/packag
 
 if(CYPAKYR_TRACE)
     if(NOT TARGET CyInsightLib::CyInsightLib)
-        find_package(CyInsightLib 0.1.0 CONFIG QUIET)
+        find_package(CyInsightLib 0.1.1 CONFIG QUIET)
     endif()
     if(NOT TARGET CyInsightLib::CyInsightLib)
         if(NOT CYPAKYR_TRACE_FETCH)
@@ -13,7 +13,7 @@ if(CYPAKYR_TRACE)
         include(FetchContent)
         FetchContent_Declare(CyInsightLib
             GIT_REPOSITORY https://github.com/MrMybal/CyInsightLib.git
-            GIT_TAG fc67532b4e4d4a848820e537b594ccb003ef3895
+            GIT_TAG bc844721f2c1be0d037cc506be4f7d0d921329a4 # v0.1.1
             GIT_SUBMODULES "")
         function(cypakyr_provide_insight)
             set(BUILD_SHARED_LIBS ON)
@@ -29,6 +29,18 @@ if(CYPAKYR_TRACE)
     endif()
 endif()
 
+# CyInsightLib's macros name their locals with __COUNTER__, which Clang 23 reports under -Wpedantic as a C2y
+# extension: cypakyr_apply_compiler_flags turns the warning off, after -Wpedantic, when the compiler knows it
+# (never under clang-cl, whose /W4 does not enable it).
+set(CYPAKYR_TRACE_WARNING_OFF "")
+if(CYPAKYR_TRACE AND NOT MSVC)
+    include(CheckCXXCompilerFlag)
+    check_cxx_compiler_flag(-Wc2y-extensions CYPAKYR_HAS_WC2Y_EXTENSIONS)
+    if(CYPAKYR_HAS_WC2Y_EXTENSIONS)
+        set(CYPAKYR_TRACE_WARNING_OFF -Wno-c2y-extensions)
+    endif()
+endif()
+
 function(cypakyr_apply_trace target)
     target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src")
     target_compile_definitions(${target} PRIVATE CYPAKYR_TRACE_ENABLED=$<BOOL:${CYPAKYR_TRACE}>)
@@ -39,8 +51,9 @@ function(cypakyr_apply_trace target)
         if(WIN32 AND (kind STREQUAL "EXECUTABLE" OR kind STREQUAL "SHARED_LIBRARY")
                 AND runtime_kind STREQUAL "SHARED_LIBRARY")
             add_custom_command(TARGET ${target} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    $<TARGET_FILE:CyInsightLib::CyInsightLib> $<TARGET_FILE_DIR:${target}>
+                COMMAND ${CMAKE_COMMAND} -DSRC=$<TARGET_FILE:CyInsightLib::CyInsightLib>
+                    -DDST=$<TARGET_FILE_DIR:${target}>
+                    -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/CyPakyrCopyRuntime.cmake"
                 VERBATIM)
         endif()
     endif()

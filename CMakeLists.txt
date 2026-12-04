@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(CyPakyr
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "Standalone C++20 VFS, .cypak archives, async streaming I/O, UUID asset manager and hot-reload"
     LANGUAGES CXX
 )
@@ -27,6 +27,47 @@ if(CYPAKYR_BUILD_TESTS OR CYPAKYR_BUILD_MEASUREMENTS)
     enable_testing()
 endif()
 
+# Cyngine build conditions (docs/BuildManifest.md). The engine compiles CyPakyr's sources itself; these options
+# reproduce its compiler options and its four build tiers in a standalone build.
+option(CYPAKYR_CYNGINE_STRICT "Compile CyPakyr targets with the warning, floating-point and C runtime options of Cyngine (Clang only)" OFF)
+set(CYPAKYR_CYNGINE_TIER "" CACHE STRING "Reproduce a Cyngine build tier: empty, Debug, Development, Test or Shipping (implies CYPAKYR_CYNGINE_STRICT)")
+set_property(CACHE CYPAKYR_CYNGINE_TIER PROPERTY STRINGS "" Debug Development Test Shipping)
+if(NOT CYPAKYR_CYNGINE_TIER STREQUAL "")
+    if(NOT CYPAKYR_CYNGINE_TIER MATCHES "^(Debug|Development|Test|Shipping)$")
+        message(FATAL_ERROR "CYPAKYR_CYNGINE_TIER must be empty, Debug, Development, Test or Shipping (got '${CYPAKYR_CYNGINE_TIER}')")
+    endif()
+    if(NOT PROJECT_IS_TOP_LEVEL)
+        message(FATAL_ERROR "CYPAKYR_CYNGINE_TIER is for a standalone CyPakyr build only")
+    endif()
+    if(CYPAKYR_SANITIZE_ADDRESS OR CYPAKYR_SANITIZE_THREAD)
+        message(FATAL_ERROR "CYPAKYR_CYNGINE_TIER does not combine with the sanitizers")
+    endif()
+    set(CYPAKYR_CYNGINE_STRICT ON)
+    # The tier alone decides optimisation and NDEBUG, whatever CMAKE_BUILD_TYPE says.
+    foreach(_cfg IN ITEMS DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+        set(CMAKE_CXX_FLAGS_${_cfg} "")
+        set(CMAKE_EXE_LINKER_FLAGS_${_cfg} "")
+        set(CMAKE_SHARED_LINKER_FLAGS_${_cfg} "")
+    endforeach()
+endif()
+if(CYPAKYR_CYNGINE_STRICT)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        message(FATAL_ERROR "CYPAKYR_CYNGINE_STRICT needs Clang (clang-cl on Windows), as Cyngine does (found ${CMAKE_CXX_COMPILER_ID})")
+    endif()
+    set(CYPAKYR_WARNINGS_AS_ERRORS ON)
+endif()
+
+# No floating-point contraction anywhere (CyPakyr computes little in floating point: telemetry, budgets), so that
+# no result depends on the compiler's choice to fuse. MSVC never contracts; Clang does by default.
+set(CYPAKYR_FP_MODEL "")
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    if(MSVC)
+        set(CYPAKYR_FP_MODEL /clang:-ffp-contract=off /clang:-fno-fast-math)
+    else()
+        set(CYPAKYR_FP_MODEL -ffp-contract=off -fno-fast-math)
+    endif()
+endif()
+
 find_package(Threads REQUIRED)
 
 function(cypakyr_apply_compiler_flags TARGET_NAME)
@@ -47,6 +88,12 @@ function(cypakyr_apply_compiler_flags TARGET_NAME)
         if(CYPAKYR_WARNINGS_AS_ERRORS)
             target_compile_options(${TARGET_NAME} PRIVATE /WX)
         endif()
+        if(CYPAKYR_CYNGINE_STRICT)
+            target_compile_options(${TARGET_NAME} PRIVATE /Zi)
+            target_compile_definitions(${TARGET_NAME} PRIVATE _ITERATOR_DEBUG_LEVEL=0)
+            set_target_properties(${TARGET_NAME} PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+            target_link_options(${TARGET_NAME} PRIVATE /DEBUG)
+        endif()
         if(CYPAKYR_SANITIZE_ADDRESS)
             target_compile_options(${TARGET_NAME} PUBLIC /fsanitize=address /Zi)
             target_link_options(${TARGET_NAME} PUBLIC /INCREMENTAL:NO /DEBUG)
@@ -58,6 +105,17 @@ function(cypakyr_apply_compiler_flags TARGET_NAME)
         if(CYPAKYR_WARNINGS_AS_ERRORS)
             target_compile_options(${TARGET_NAME} PRIVATE -Werror)
         endif()
+        if(CYPAKYR_CYNGINE_STRICT)
+            target_compile_options(${TARGET_NAME} PRIVATE -g -fno-omit-frame-pointer)
+            set_target_properties(${TARGET_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+            target_link_options(${TARGET_NAME} PRIVATE -fuse-ld=lld)
+            # Cyngine links libstdc++ into the executable; not when the shared trace runtime (another C++ shared
+            # library) shares the process: one copy of libstdc++ only.
+            get_target_property(_type ${TARGET_NAME} TYPE)
+            if(_type STREQUAL "EXECUTABLE" AND NOT CYPAKYR_TRACE)
+                target_link_options(${TARGET_NAME} PRIVATE -static-libstdc++ -static-libgcc)
+            endif()
+        endif()
         if(CYPAKYR_SANITIZE_ADDRESS)
             target_compile_options(${TARGET_NAME} PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer
                 -fno-sanitize-recover=undefined)
@@ -66,6 +124,38 @@ function(cypakyr_apply_compiler_flags TARGET_NAME)
             target_compile_options(${TARGET_NAME} PUBLIC -fsanitize=thread -fno-omit-frame-pointer)
             target_link_options(${TARGET_NAME} PUBLIC -fsanitize=thread)
         endif()
+    endif()
+    if(CYPAKYR_FP_MODEL)
+        target_compile_options(${TARGET_NAME} PRIVATE ${CYPAKYR_FP_MODEL})
+    endif()
+    if(CYPAKYR_TRACE_WARNING_OFF)
+        target_compile_options(${TARGET_NAME} PRIVATE ${CYPAKYR_TRACE_WARNING_OFF})  # after -Wpedantic
+    endif()
+    cypakyr_apply_cyngine_tier(${TARGET_NAME})
+endfunction()
+
+# cypakyr_apply_cyngine_tier(<target>): optimisation and definitions of a Cyngine build tier.
+function(cypakyr_apply_cyngine_tier TARGET_NAME)
+    if(CYPAKYR_CYNGINE_TIER STREQUAL "")
+        return()
+    endif()
+    string(TOUPPER "${CYPAKYR_CYNGINE_TIER}" _tier)
+    target_compile_definitions(${TARGET_NAME} PRIVATE CYNGINE_BUILD_${_tier}=1)
+    if(CYPAKYR_CYNGINE_TIER MATCHES "^(Debug|Development)$")
+        target_compile_definitions(${TARGET_NAME} PRIVATE CYNGINE_ASSERTS=1)
+    else()
+        target_compile_definitions(${TARGET_NAME} PRIVATE CYNGINE_ASSERTS=0 NDEBUG)
+    endif()
+    if(CYPAKYR_CYNGINE_TIER STREQUAL "Debug")
+        target_compile_options(${TARGET_NAME} PRIVATE $<IF:$<BOOL:${MSVC}>,/Od,-O0>)
+    elseif(CYPAKYR_CYNGINE_TIER STREQUAL "Shipping")
+        # ThinLTO: the archiver must be llvm-lib / llvm-ar (the Cyngine toolchain file sets them).
+        target_compile_options(${TARGET_NAME} PRIVATE $<IF:$<BOOL:${MSVC}>,/clang:-O3,-O3> -flto=thin)
+        if(NOT MSVC)
+            target_link_options(${TARGET_NAME} PRIVATE -flto=thin)
+        endif()
+    else()
+        target_compile_options(${TARGET_NAME} PRIVATE $<IF:$<BOOL:${MSVC}>,/O2,-O2>)
     endif()
 endfunction()
 
@@ -128,6 +218,7 @@ cypakyr_library(cypakyr_vfs Vfs
     src/pak/PakCompressor.cpp
     src/pak/PakReader.cpp
     src/io/AsyncIoQueue.cpp
+    src/io/ThreadIoExecutor.cpp
     src/vfs/FileWatcher.cpp
     ${CYPAKYR_PLATFORM_SOURCES}
 )
@@ -163,13 +254,29 @@ target_link_libraries(cypakyr_assets PUBLIC cypakyr_vfs)
 set(CYPAKYR_CYFOLD_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../CyFold" CACHE PATH "CyFold checkout or install prefix")
 set(CYPAKYR_CYKIVE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../CyKive" CACHE PATH "CyKive checkout or install prefix")
 set(CYPAKYR_BRIDGE_TARGETS "")
+# The sibling checkouts install one official prefix per platform: build/install (Windows),
+# build/install-linux, build/install-android-<abi>. A CMAKE_PREFIX_PATH given by the caller comes first.
+if(ANDROID)
+    set(CYPAKYR_SIBLING_PREFIX "install-android-${CMAKE_ANDROID_ARCH_ABI}")
+elseif(UNIX AND NOT APPLE)
+    set(CYPAKYR_SIBLING_PREFIX "install-linux")
+else()
+    set(CYPAKYR_SIBLING_PREFIX "install")
+endif()
 if(CYPAKYR_ENABLE_CYKIVE OR CYPAKYR_ENABLE_CYFOLD)
+    # CyKive's package looks for CySkalyr and CySokl (its schema adapter): their sibling prefixes come last.
+    foreach(sibling CySkalyr CySokl)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../${sibling}/build/${CYPAKYR_SIBLING_PREFIX}/lib/cmake")
+            list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../${sibling}/build/${CYPAKYR_SIBLING_PREFIX}")
+        endif()
+    endforeach()
     # CyFold's package may itself look for CyKive (its optional CyKiveCodec bridge).
-    find_package(CyKive CONFIG QUIET HINTS "${CYPAKYR_CYKIVE_ROOT}/build/audit-install" "${CYPAKYR_CYKIVE_ROOT}/build/install"
-        "${CYPAKYR_CYKIVE_ROOT}")
+    find_package(CyKive CONFIG QUIET
+        HINTS "${CYPAKYR_CYKIVE_ROOT}/build/${CYPAKYR_SIBLING_PREFIX}" "${CYPAKYR_CYKIVE_ROOT}")
 endif()
 if(CYPAKYR_ENABLE_CYFOLD)
-    find_package(CyFold CONFIG REQUIRED HINTS "${CYPAKYR_CYFOLD_ROOT}/build/install" "${CYPAKYR_CYFOLD_ROOT}")
+    find_package(CyFold CONFIG REQUIRED
+        HINTS "${CYPAKYR_CYFOLD_ROOT}/build/${CYPAKYR_SIBLING_PREFIX}" "${CYPAKYR_CYFOLD_ROOT}")
     cypakyr_library(cypakyr_cyfold_bridge CyFoldBridge src/bridges/CyFoldBridge.cpp)
     target_link_libraries(cypakyr_cyfold_bridge PUBLIC cypakyr_vfs CyFold::Core)
     target_compile_definitions(cypakyr_cyfold_bridge PUBLIC CYPAKYR_HAS_CYFOLD=1)

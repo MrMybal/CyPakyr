@@ -41,7 +41,7 @@ Créez ce fichier `CMakeLists.txt` à côté du programme :
 ```cmake
 cmake_minimum_required(VERSION 3.24)
 project(HelloCyPakyr LANGUAGES CXX)
-find_package(CyPakyr 0.1 CONFIG REQUIRED)
+find_package(CyPakyr 0.2 CONFIG REQUIRED)
 add_executable(hello main.cpp)
 target_link_libraries(hello PRIVATE CyPakyr::CyPakyr)
 ```

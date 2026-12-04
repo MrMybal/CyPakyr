@@ -11,7 +11,7 @@
     </td>
     <td width="300" align="right" valign="top">
       <p><sub>Library license</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.md"><strong>0.1.0 + development changes</strong></a><br><strong>IN DEVELOPMENT</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.md"><strong>0.2.0</strong></a><br><strong>IN DEVELOPMENT</strong></p>
       <p><a href="https://github.com/MrMybal/CyPakyr/archive/refs/heads/main.zip">Download source</a><br><sub>Windows · Linux · Android backends</sub></p>
     </td>
   </tr>
@@ -21,9 +21,9 @@
 
 The standalone file and data layer of Cyngine, for C++20 game engines and content tools. Read virtual paths from directories, memory, archives or Android APK assets; schedule streaming I/O and manage typed assets by UUID.
 
-> **IN DEVELOPMENT · Library 0.1.0**
+> **IN DEVELOPMENT · Library 0.2.0**
 >
-> The source includes additional changes after 0.1.0. Read the [version notes and known limits](VERSION.md). The archive format remains v1; the documentation uses the separate CyDoc 0.2.0 reader.
+> Read the [version notes and known limits](VERSION.md). The archive format remains v1; the documentation uses the separate CyDoc 0.2.0 reader.
 
 ## Working with CyPakyr
 
@@ -71,7 +71,7 @@ python scripts/build.py --config Release --tests --examples --cli --werror --tes
 Consume an installed package with its prefix in `CMAKE_PREFIX_PATH`:
 
 ```cmake
-find_package(CyPakyr 0.1 CONFIG REQUIRED)
+find_package(CyPakyr 0.2 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE CyPakyr::CyPakyr)
 ```
 
@@ -86,7 +86,7 @@ CyPakyr uses the [MIT license](LICENSE). Copyright © 2026 MrMybal CyberAlien.
 | Library · source | License · terms | Use / scope |
 | --- | --- | --- |
 | CyPakyr C++ library | [MIT](LICENSE) | Core runtime; no required third-party C++ libraries |
-| [CyInsightLib 0.1.0](https://github.com/MrMybal/CyInsightLib) | [MIT notice](third_party/licenses/CyInsightLib.txt) | Optional shared diagnostic runtime, only with `CYPAKYR_TRACE=ON` |
+| [CyInsightLib 0.1.1](https://github.com/MrMybal/CyInsightLib) | [MIT notice](third_party/licenses/CyInsightLib.txt) | Optional shared diagnostic runtime, only with `CYPAKYR_TRACE=ON` |
 | [CyDoc 0.2.0](https://github.com/MrMybal/CyDoc) | [MIT notice](Documentation/DocData/licenses/cydoc.txt) | Documentation generation and bundled offline reader |
 | [Marked](https://github.com/markedjs/marked) | [MIT notice](Documentation/DocData/licenses/marked.txt) | Build-time Markdown compilation |
 | [PrismJS](https://github.com/PrismJS/prism) | [MIT notice](Documentation/DocData/licenses/prismjs.txt) | Build-time code highlighting |

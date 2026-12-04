@@ -41,13 +41,13 @@ def configure_build_test(name, config, extra, env, run_tests=True):
 
 def install_and_consume(build_dir, env, config):
     cmake = builder.find_tool("cmake")
-    prefix = ROOT / "build" / "install"
+    prefix = ROOT / "build" / "validate-install"  # private: the official prefixes come from install_prefixes.py
     run([cmake, "--install", build_dir, "--prefix", prefix, "--config", config], env)
     consumer = Path(tempfile.mkdtemp(prefix="cypakyr_consumer_"))
     (consumer / "CMakeLists.txt").write_text(
         "cmake_minimum_required(VERSION 3.24)\n"
         "project(CyPakyrConsumer LANGUAGES CXX)\n"
-        "find_package(CyPakyr 0.1 CONFIG REQUIRED)\n"
+        "find_package(CyPakyr 0.2 CONFIG REQUIRED)\n"
         "add_executable(consumer main.cpp)\n"
         "target_link_libraries(consumer PRIVATE CyPakyr::CyPakyr)\n", encoding="utf-8")
     (consumer / "main.cpp").write_text(

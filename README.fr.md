@@ -11,7 +11,7 @@
     </td>
     <td width="300" align="right" valign="top">
       <p><sub>Licence de la bibliothèque</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>0.1.0 + évolutions en cours</strong></a><br><strong>EN DÉVELOPPEMENT</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>0.2.0</strong></a><br><strong>EN DÉVELOPPEMENT</strong></p>
       <p><a href="https://github.com/MrMybal/CyPakyr/archive/refs/heads/main.zip">Télécharger les sources</a><br><sub>Backends Windows · Linux · Android</sub></p>
     </td>
   </tr>
@@ -21,9 +21,9 @@
 
 La couche autonome de fichiers et de données de Cyngine, pour les moteurs de jeu et outils de contenu en C++20. Lisez des chemins virtuels depuis des dossiers, la mémoire, des archives ou des assets d'APK Android ; planifiez le streaming et gérez les assets typés par UUID.
 
-> **EN DÉVELOPPEMENT · Bibliothèque 0.1.0**
+> **EN DÉVELOPPEMENT · Bibliothèque 0.2.0**
 >
-> Les sources incluent des évolutions après la version 0.1.0. Consultez les [notes de version et limites connues](VERSION.fr.md). Le format d'archive reste v1 ; la documentation utilise le lecteur distinct CyDoc 0.2.0.
+> Consultez les [notes de version et limites connues](VERSION.fr.md). Le format d'archive reste v1 ; la documentation utilise le lecteur distinct CyDoc 0.2.0.
 
 ## Utiliser CyPakyr
 
@@ -71,7 +71,7 @@ python scripts/build.py --config Release --tests --examples --cli --werror --tes
 Consommez un paquet installé en ajoutant son préfixe à `CMAKE_PREFIX_PATH` :
 
 ```cmake
-find_package(CyPakyr 0.1 CONFIG REQUIRED)
+find_package(CyPakyr 0.2 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE CyPakyr::CyPakyr)
 ```
 
@@ -86,7 +86,7 @@ CyPakyr utilise la [licence MIT](LICENSE). Copyright © 2026 MrMybal CyberAlien.
 | Bibliothèque · source | Licence · conditions | Utilisation / périmètre |
 | --- | --- | --- |
 | Bibliothèque C++ CyPakyr | [MIT](LICENSE) | Exécution principale ; aucune bibliothèque C++ tierce obligatoire |
-| [CyInsightLib 0.1.0](https://github.com/MrMybal/CyInsightLib) | [Notice MIT](third_party/licenses/CyInsightLib.txt) | Runtime partagé de diagnostic optionnel, uniquement avec `CYPAKYR_TRACE=ON` |
+| [CyInsightLib 0.1.1](https://github.com/MrMybal/CyInsightLib) | [Notice MIT](third_party/licenses/CyInsightLib.txt) | Runtime partagé de diagnostic optionnel, uniquement avec `CYPAKYR_TRACE=ON` |
 | [CyDoc 0.2.0](https://github.com/MrMybal/CyDoc) | [Notice MIT](Documentation/DocData/licenses/cydoc.txt) | Génération de documentation et lecteur hors ligne distribué |
 | [Marked](https://github.com/markedjs/marked) | [Notice MIT](Documentation/DocData/licenses/marked.txt) | Compilation du Markdown pendant la génération |
 | [PrismJS](https://github.com/PrismJS/prism) | [Notice MIT](Documentation/DocData/licenses/prismjs.txt) | Coloration du code pendant la génération |

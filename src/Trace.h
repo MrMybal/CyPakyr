@@ -2,8 +2,14 @@
 // Private instrumentation only. Public headers and dependency sources stay independent.
 #pragma once
 
+// Without an explicit CYPAKYR_TRACE_ENABLED the trace follows CYINSIGHTLIB_ENABLED, so that a host compiling
+// CyInsightLib in or out per configuration (Cyngine) gets CyPakyr's trace exactly when it has its own.
 #ifndef CYPAKYR_TRACE_ENABLED
+#if defined(CYINSIGHTLIB_ENABLED) && CYINSIGHTLIB_ENABLED
+#define CYPAKYR_TRACE_ENABLED 1
+#else
 #define CYPAKYR_TRACE_ENABLED 0
+#endif
 #endif
 
 #if CYPAKYR_TRACE_ENABLED
